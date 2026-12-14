@@ -256,6 +256,37 @@ class TestInstallEnvelope < Minitest::Test
     assert_equal 1, calls.size
   end
 
+  def test_skill_bundle_empty_target_dir_does_not_remove_skills_root
+    base = @root.join('base')
+    skills_root = base.join('skills')
+    skills_root.mkpath
+    sentinel = skills_root.join('sentinel.txt')
+    sentinel.write("keep me\n")
+
+    built = @paths.build_dir.join('opencode', 'my-bundle')
+    built.mkpath
+    built.join('manifest.json').write(JSON.generate({ 'sub_skills' => [] }))
+
+    ctx = Rulepack::Install::InstallContext.new(
+      index: { packages: {} },
+      platform_id: 'opencode', platform_cfg: { skills_dir: 'skills' }, base_path: base,
+      quiet: true, dry_run: false, journal: [], failures: [], installed_this_run: []
+    )
+    pkgdata = { pkgname: 'my-bundle', pkgver: '1.0.0' }
+    target = { platform: 'opencode', format: 'skill-bundle', output: '.', install: { type: 'copy', target_dir: '' } }
+
+    result = nil
+    capture_io do
+      Rulepack::Common.with_paths(@paths) do
+        result = Rulepack::SkillBundle.install_skill_bundle('my-bundle', pkgdata, target, ctx, Rulepack::InstallExecute)
+      end
+    end
+    refute result, 'empty target_dir must be rejected'
+    assert_equal :invalid_target_dir, ctx.failures.first[:reason]
+    assert skills_root.directory?, 'skills root must not be removed'
+    assert sentinel.exist?, 'skills root contents must be preserved'
+  end
+
   def test_write_selected_manifest_records_source_sha256
     dest = @root.join('dest')
     dest.mkpath

@@ -235,6 +235,109 @@ class TestUninstallPackages < Minitest::Test
     end
   end
 
+  def test_uninstall_target_path_outside_base_is_not_deleted_and_records_skipped
+    stale_build_index = {
+      version: 3.0,
+      packages: {
+        memory: {
+          pkgname: 'memory',
+          pkgver: '1.0.0',
+          targets: [
+            { platform: 'opencode', format: 'directory', output: 'renamed-memory.md', transformer: 'copy', install: { type: 'symlink' } }
+          ]
+        }
+      }
+    }
+    outside_dir = Dir.mktmpdir('rulepack-uninstall-outside-')
+    begin
+      outside_file = Pathname.new(outside_dir).join('00-memory.md')
+      outside_file.write("# outside\n")
+      @index[:packages][:memory][:installed].first[:target_path] = outside_file.to_s
+
+      with_build_index_override do
+        Rulepack::Common.with_paths(build_index_path: @build_dir.join('stale.yaml')) do
+          @build_dir.join('stale.yaml').write(stale_build_index.to_yaml)
+          failed = []
+          uninstalled = Rulepack::InstallHelpers.uninstall_packages(@index, 'opencode', dry_run: false, failures: failed, project_root: @build_root)
+          entry = failed.find { |f| f[:package] == :memory }
+          refute_nil entry, 'outside-base target_path should be reported as failed'
+          assert_equal :records_skipped, entry[:reason]
+          assert_equal ['00-memory.md'], entry[:outputs]
+          assert_empty uninstalled
+          assert outside_file.exist?, 'file outside base_path must not be deleted'
+          assert_equal 1, @index[:packages][:memory][:installed].size
+        end
+      end
+    ensure
+      FileUtils.rm_rf(outside_dir)
+    end
+  end
+
+  def test_uninstall_target_path_shared_agents_md_is_preserved
+    stale_build_index = {
+      version: 3.0,
+      packages: {
+        memory: {
+          pkgname: 'memory',
+          pkgver: '1.0.0',
+          targets: [
+            { platform: 'opencode', format: 'directory', output: 'renamed-memory.md', transformer: 'copy', install: { type: 'symlink' } }
+          ]
+        }
+      }
+    }
+    shared_file = @build_root.join('AGENTS.md')
+    shared_file.write("# My own instructions\n\nuser content\n")
+    @index[:packages][:memory][:installed].first[:target_path] = shared_file.to_s
+
+    with_build_index_override do
+      Rulepack::Common.with_paths(build_index_path: @build_dir.join('stale.yaml')) do
+        @build_dir.join('stale.yaml').write(stale_build_index.to_yaml)
+        failed = []
+        uninstalled = Rulepack::InstallHelpers.uninstall_packages(@index, 'opencode', dry_run: false, failures: failed, project_root: @build_root)
+        assert_empty failed, 'shared-file fallback must not report :records_skipped'
+        assert_includes uninstalled, :memory
+        assert shared_file.exist?, 'shared AGENTS.md must be preserved, not deleted whole'
+        assert_equal "# My own instructions\n\nuser content\n", shared_file.read
+      end
+    end
+  end
+
+  def test_uninstall_empty_skill_bundle_target_dir_does_not_remove_skills_root
+    build_index = {
+      version: 3.0,
+      packages: {
+        memory: {
+          pkgname: 'memory',
+          pkgver: '1.0.0',
+          targets: [
+            { platform: 'opencode', format: 'skill-bundle', output: '.', install: { type: 'copy', target_dir: '' } }
+          ]
+        }
+      }
+    }
+    @index[:packages][:memory][:installed].first[:output] = '.'
+    skills_root = @build_root.join('skills')
+    skills_root.mkpath
+    sentinel = skills_root.join('sentinel.txt')
+    sentinel.write("keep me\n")
+    other = skills_root.join('other-bundle')
+    other.mkpath
+    other.join('SKILL.md').write("other\n")
+
+    with_build_index_override do
+      Rulepack::Common.with_paths(build_index_path: @build_dir.join('empty-target.yaml')) do
+        @build_dir.join('empty-target.yaml').write(build_index.to_yaml)
+        assert_raises(Rulepack::ConfigError) do
+          Rulepack::InstallHelpers.uninstall_packages(@index, 'opencode', dry_run: false, project_root: @build_root)
+        end
+      end
+    end
+    assert skills_root.directory?, 'skills root must not be removed'
+    assert sentinel.exist?, 'skills root contents must be preserved'
+    assert other.join('SKILL.md').exist?
+  end
+
   def test_uninstall_does_not_write_index_to_disk
     # Verify uninstall only modifies in-memory index
     with_build_index_override do

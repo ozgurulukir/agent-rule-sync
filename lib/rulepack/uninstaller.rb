@@ -333,11 +333,39 @@ module Rulepack
         # directly instead of stranding the record forever.
         target_path = rec[:target_path]
         if target_path && !target_path.to_s.empty?
+          expanded_target = Pathname.new(target_path.to_s).expand_path
+          expanded_base = Pathname.new(base_path.to_s).expand_path
+          roots = [expanded_base]
+          %i[rules_dir skills_dir agents_dir].each do |key|
+            dir = platform_cfg && platform_cfg[key]
+            roots << expanded_base.join(dir.to_s).expand_path if dir && !dir.to_s.empty?
+          end
+          contained = expanded_target.to_s.start_with?(expanded_base.to_s + File::SEPARATOR) &&
+                      !roots.include?(expanded_target)
+          unless contained
+            Rulepack::Emitter.emit(:progress, message: "  \u{26a0} target_path '#{target_path}' for output '#{output}' in #{pkgname} is outside the platform base path, skipping uninstall")
+            return false
+          end
+
           if dry_run
             Rulepack::Emitter.emit(:progress, message: "    [DRY-RUN] Would remove: #{target_path}")
             return true
           end
-          remove_path(Pathname.new(target_path.to_s), pkgname, ctx)
+
+          format = rec[:format].to_s
+          default_cfg = %w[skill skill-bundle].include?(format) ? platform_cfg&.[](:skill_install) : platform_cfg&.[](:rule_install)
+          install_type = default_cfg&.[](:type)
+          # --rules-to rules_file installs append into the platform's shared
+          # rules file (see install_execute.rb); route those through the
+          # shared-file guard in remove_path instead of deleting the file.
+          # Platforms whose default is already a shared-file type (inject
+          # on import platforms) keep that type so its line-removal runs.
+          if platform_cfg&.[](:rules_file) &&
+             expanded_target == expanded_base.join(platform_cfg[:rules_file].to_s).expand_path &&
+             !%w[inject append structured_inject json_merge yaml_merge].include?(install_type.to_s)
+            install_type = 'append'
+          end
+          remove_path(expanded_target, pkgname, ctx, install_type: install_type, output: rec[:output], platform_cfg: platform_cfg)
           return true
         end
         Rulepack::Emitter.emit(:progress, message: "  \u{26a0} No target found for output '#{output}' in #{pkgname}, skipping uninstall")
@@ -387,7 +415,7 @@ module Rulepack
           raise Rulepack::ConfigError, "Platform #{platform_cfg[:display_name] || platform_cfg} has no skills_dir for skill-bundle"
         end
         target_dir = install_cfg[:target_dir] || raise(Rulepack::ConfigError, "Missing target_dir: #{pkgname}")
-        if Pathname.new(target_dir.to_s).absolute? || target_dir.to_s.split('/').include?('..')
+        if target_dir.to_s.strip.empty? || Pathname.new(target_dir.to_s).absolute? || target_dir.to_s.split('/').include?('..')
           raise Rulepack::ConfigError, "Invalid target_dir '#{target_dir}' for #{pkgname}: path traversal not allowed"
         end
         dest_dir = base_path.join(skills_dir).join(target_dir)

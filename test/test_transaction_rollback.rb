@@ -155,6 +155,49 @@ class TestTransactionRollback < Minitest::Test
     assert_nil outcome[:backup]
   end
 
+  def test_journal_replace_file_rollback_restores_symlink_target
+    ctx = Rulepack::Install::InstallContext.new(
+      dry_run: false,
+      journal: []
+    )
+
+    original_target = @base.join('original.txt')
+    original_target.write("original\n")
+    replacement_target = @base.join('replacement.txt')
+    replacement_target.write("replacement\n")
+
+    File.symlink(original_target.to_s, @install_path)
+    Rulepack::Transaction.record_journal(ctx, { action: :replace_file, path: @install_path, backup: nil, symlink_target: original_target.to_s })
+
+    @install_path.delete
+    File.symlink(replacement_target.to_s, @install_path)
+    assert_equal replacement_target.to_s, @install_path.readlink.to_s
+
+    Rulepack::Transaction.rollback_journal(ctx.journal)
+    assert @install_path.symlink?, 'rollback must recreate the original symlink'
+    assert_equal original_target.to_s, @install_path.readlink.to_s
+  end
+
+  def test_journal_replace_file_rollback_prefers_symlink_over_backup_copy
+    ctx = Rulepack::Install::InstallContext.new(
+      dry_run: false,
+      journal: []
+    )
+
+    original_target = @base.join('original.txt')
+    original_target.write("original\n")
+
+    @install_path.write("original-content\n")
+    backup_path = Rulepack::Common.backup_file(@install_path)
+    Rulepack::Transaction.record_journal(ctx, { action: :replace_file, path: @install_path, backup: backup_path, symlink_target: original_target.to_s })
+    @install_path.write("replaced-content\n")
+    refute @install_path.symlink?
+
+    Rulepack::Transaction.rollback_journal(ctx.journal)
+    assert @install_path.symlink?, 'rollback must recreate the symlink, not restore a regular-file copy'
+    assert_equal original_target.to_s, @install_path.readlink.to_s
+  end
+
   def test_check_prerequisites_version_matching
     # Let's mock the tool version parsing by defining prerequisites
     # and ensuring check_prerequisites executes and correctly verifies ruby version.

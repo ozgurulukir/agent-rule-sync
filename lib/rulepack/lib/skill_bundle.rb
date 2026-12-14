@@ -87,7 +87,7 @@ module Rulepack
       end
 
       target_dir_str = (install_cfg[:target_dir] || '').to_s
-      if Pathname.new(target_dir_str).absolute? || target_dir_str.split('/').include?('..')
+      if target_dir_str.strip.empty? || Pathname.new(target_dir_str).absolute? || target_dir_str.split('/').include?('..')
         msg = "Invalid skill-bundle target_dir '#{target_dir_str}' for #{pkgname}: path traversal not allowed"
         Rulepack::Common.log_error msg
         Rulepack::InstallExecute.record_failure(ctx, pkgname.to_s, :invalid_target_dir, msg)

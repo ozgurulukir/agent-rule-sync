@@ -62,7 +62,12 @@ module Rulepack
               Rulepack::Common.log "    ✓ Deleted created directory: #{path}"
             end
           when :replace_file, :modify_file
-            if backup && backup.exist?
+            symlink_target = entry[:symlink_target]
+            if symlink_target && !symlink_target.to_s.empty?
+              path.delete if path.exist? || path.symlink?
+              File.symlink(symlink_target, path)
+              Rulepack::Common.log "    ✓ Restored symlink: #{path} → #{symlink_target}"
+            elsif backup && backup.exist?
               path.delete if path.exist? || path.symlink?
               if backup.directory?
                 FileUtils.cp_r(backup, path)
@@ -70,10 +75,6 @@ module Rulepack
                 FileUtils.cp(backup, path)
               end
               Rulepack::Common.log "    ✓ Restored file: #{path} (from backup)"
-            elsif entry[:symlink_target]
-              FileUtils.rm_rf(path) if path.exist? || path.symlink?
-              FileUtils.ln_s(entry[:symlink_target], path)
-              Rulepack::Common.log "    ✓ Restored symlink: #{path} → #{entry[:symlink_target]}"
             end
           when :replace_dir
             if backup && backup.exist?

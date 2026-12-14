@@ -59,14 +59,12 @@ module Rulepack
 
         # Only platforms the package actually targets can be "available";
         # nil (no target info recorded) keeps the legacy all-platforms list.
+        # Applied only in the available branch below: an installed record
+        # must still be reported outdated even when its platform is absent
+        # from available_targets (e.g. that platform's build failed).
         pkg_target_platforms = targeted_platforms(pkgdata)
 
         targets.each do |platform_id|
-          # Only platforms this package actually targets are relevant;
-          # without target info (legacy fixtures) keep the old behavior.
-          pkg_targets = pkgdata[:available_targets] || Array(pkgdata[:targets]).map { |t| t[:platform] }
-          next if pkg_targets && !pkg_targets.empty? && !pkg_targets.map(&:to_s).include?(platform_id.to_s)
-
           record = installed_records.find { |r| r[:platform].to_s == platform_id.to_s }
           if record
             installed_ver = record[:version]
@@ -112,14 +110,15 @@ module Rulepack
       )
     end
 
-    # Platforms this package targets, from the build record's targets
-    # (falling back to available_targets); nil when neither is recorded.
+    # Platforms this package targets, preferring available_targets (the
+    # platforms the build actually produced artifacts for) and falling
+    # back to targets; nil when neither is recorded.
     def targeted_platforms(pkgdata)
-      targets = pkgdata[:targets]
-      return targets.map { |t| t[:platform].to_s } if targets && !targets.empty?
-
       available = pkgdata[:available_targets]
       return Array(available).map(&:to_s) if available && !Array(available).empty?
+
+      targets = pkgdata[:targets]
+      return targets.map { |t| t[:platform].to_s } if targets && !targets.empty?
 
       nil
     end
