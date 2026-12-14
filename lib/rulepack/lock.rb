@@ -58,7 +58,7 @@ module Rulepack
           # checksums[:source] (source_sha256 stays nil) — mirror
           # Bump.cached_commit_for, and refuse to pin a hash-less entry.
           source_sha256 = source_sha_for(pkg)
-          if source_sha256.nil? || source_sha256.to_s.empty?
+          if source_sha256.nil? || source_sha256.to_s.strip.empty?
             missing << "Package '#{pkgname}' has no source hash in build index; cannot pin."
             next
           end
@@ -90,9 +90,12 @@ module Rulepack
     # Build-index entries are symbol-keyed after the YAML round-trip, but
     # tolerate string keys (and mixed checksums keys) defensively.
     def source_sha_for(pkg)
-      pkg[:source_sha256] || pkg['source_sha256'] ||
-        pkg.dig(:checksums, :source) || pkg.dig(:checksums, 'source') ||
-        pkg.dig('checksums', :source) || pkg.dig('checksums', 'source')
+      candidates = [
+        pkg[:source_sha256], pkg['source_sha256'],
+        pkg.dig(:checksums, :source), pkg.dig(:checksums, 'source'),
+        pkg.dig('checksums', :source), pkg.dig('checksums', 'source')
+      ]
+      candidates.find { |sha| !sha.to_s.strip.empty? }
     end
 
     def status_report(lockfile)

@@ -9,7 +9,7 @@ require_relative 'io'
 #   lock = Rulepack::Lockfile.new('rulepack.lock')
 #   lock.add('memory', version: '1.0.0', source_sha256: 'abc...')
 #   lock.write!
-#   lock.locked?('memory', version: '1.0.0')  # => true
+#   lock.locked?('memory', version: '1.0.0', source_sha256: 'abc...')  # => true
 #
 #   # Enforce during install:
 #   lock.enforce!(pkgname, version: '1.0.0')
@@ -99,9 +99,9 @@ module Rulepack
     end
 
     def normalize_sha(sha)
-      return nil if sha.nil? || sha.to_s.empty?
+      return nil if sha.nil? || sha.to_s.strip.empty?
 
-      sha.to_s
+      sha.to_s.strip.downcase
     end
 
     # Fail-closed: only skip the sha check when BOTH sides lack a hash.
@@ -118,7 +118,7 @@ module Rulepack
     def load!
       data = begin
         YAML.safe_load(@path.read, permitted_classes: [Symbol])
-      rescue Psych::SyntaxError => e
+      rescue Psych::Exception => e
         raise Rulepack::StateError, "Lockfile at #{@path} is not valid YAML (#{e.message}). Fix or delete it."
       end
       return unless data
@@ -130,6 +130,13 @@ module Rulepack
       entries = data['packages'] || data[:packages] || {}
       unless entries.is_a?(Hash)
         raise Rulepack::StateError, "Lockfile at #{@path} is corrupt: 'packages' must be a mapping. Fix or delete it."
+      end
+
+      entries.each do |name, entry|
+        unless entry.is_a?(Hash)
+          raise Rulepack::StateError,
+                "Lockfile at #{@path} is corrupt: entry for '#{name}' must be a mapping. Fix or delete it."
+        end
       end
 
       @entries = entries.transform_keys(&:to_s)
