@@ -1,17 +1,19 @@
 # Rulepack — PKGBUILD-based Agent Rule Manager
 
-_An Elegant Tool For A More Civilized Age_
+## An Elegant Tool For A More Civilized Age
 
 Package-based rule management for AI coding agents, inspired by PKGBUILD/pacman.
 
-> **For developers**: See [AGENTS.md](AGENTS.md) for architecture, creating packages, pipeline details, testing, and project status.
+> **For developers**: See [AGENTS.md](AGENTS.md) for architecture, creating packages, pipeline details, testing, and
+> project status.
 
 ## What Is This?
 
 A **PKGBUILD-inspired package manager** for agent rules and skills:
 
 - **Package format**: Each rule/skill is a package with a `PKGBUILD` descriptor
-- **Build pipeline**: 4-stage sequential pipeline (Fetch → Translate via Registry → Schema Engine → Transform via Registry) driven by platform defaults in `data/registry/platforms.yaml`
+- **Build pipeline**: 4-stage sequential pipeline (Fetch → Translate via Registry → Schema Engine → Transform via
+  Registry) driven by platform defaults in `data/registry/platforms.yaml`
 - **Multi-platform**: One source → multiple target platforms (OpenCode, Crush, Gemini CLI, etc.)
 - **Change detection**: SHA256 checksums track source and built artifacts
 - **Index database**: `data/index.yaml` tracks package state, versions, and installations
@@ -171,11 +173,12 @@ bin/rulepack uninstall memory --target opencode
 
 ### Personal/local-only packages
 
-Create your own private packages under `data/packages/local/`. This directory is ignored by Git, so your personal rules/skills stay on your machine and are never pushed to the shared repository.
+Create your own private packages under `data/packages/local/`. This directory is ignored by Git, so your personal
+rules/skills stay on your machine and are never pushed to the shared repository.
 
 ## Project Structure
 
-```
+```text
 rulepack/
 ├── bin/rulepack              # CLI entry point
 ├── lib/rulepack/             # Library modules (77 .rb files)
@@ -237,11 +240,13 @@ rulepack/
 
 **Scope**: `user` = global (home directory), `project` = per-project (requires `--project` flag)
 
-**Agent support**: 5 platforms support `format: agent` packages via their `agents_dir` — OpenCode, Oh My Pi, Cursor, Windsurf, Claude Code. See [AGENTS.md](AGENTS.md) and [docs/agents/REFERENCE.md](docs/agents/REFERENCE.md) for details.
+**Agent support**: 5 platforms support `format: agent` packages via their `agents_dir` — OpenCode, Oh My Pi, Cursor,
+Windsurf, Claude Code. See [AGENTS.md](AGENTS.md) and [docs/agents/REFERENCE.md](docs/agents/REFERENCE.md) for details.
 
 ## Agent Packages
 
-Agent packages (`pkg_type: agent`) install custom agent definitions to platform-specific agent directories. The build pipeline automatically translates agent files to each platform's expected format:
+Agent packages (`pkg_type: agent`) install custom agent definitions to platform-specific agent directories. The build
+pipeline automatically translates agent files to each platform's expected format:
 
 - **OpenCode**: YAML frontmatter injected via `agent_to_opencode.rb`
 - **Cursor**: `agent.json` manifest generated from PKGBUILD `agent_config` field via `agent_to_cursor.rb`
@@ -259,9 +264,10 @@ bin/rulepack install ruby-update-signatures --target cursor --project /path/to/p
 
 ## Interactive Sub-skill Selection
 
-When installing a skill-bundle with 2-150 sub-skills in a real terminal, Rulepack shows an interactive selection menu (TUI):
+When installing a skill-bundle with 2-150 sub-skills in a real terminal, Rulepack shows an interactive selection menu
+(TUI):
 
-```
+```text
 ┌──────────────────────────────────────────────────────────┐
 │  Rulepack Interactive Selector: cc-skills-golang          │
 └──────────────────────────────────────────────────────────┘
@@ -333,11 +339,13 @@ Install the pre-commit hook to automatically run strict audits before every git 
 bin/rulepack init-hooks
 ```
 
-This ensures no broken package descriptors (`PKGBUILD`) or platform schema violations escape into your shared repository.
+This ensures no broken package descriptors (`PKGBUILD`) or platform schema violations escape into your shared
+repository.
 
 ## Local Registry Overrides
 
-You can override target platform settings locally (e.g. custom installation paths for Cursor or Windsurf) without modifying the shared `data/registry/platforms.yaml` file.
+You can override target platform settings locally (e.g. custom installation paths for Cursor or Windsurf) without
+modifying the shared `data/registry/platforms.yaml` file.
 
 Create a file named `.rulepack.local.yaml` in your project root or `~/.config/rulepack/config.yaml` in your user home:
 
@@ -351,7 +359,10 @@ This configuration will be merged automatically into the platforms registry at r
 
 ## Git HTTP Fallback
 
-If `git` is not installed on the system, or if a `git clone` fails due to network/firewall constraints, Rulepack automatically falls back to an HTTP tarball download. It parses the Git URL, downloads the appropriate branch/ref as a `.tar.gz` archive using Ruby's core HTTP client, and extracts it directly using standard library tools, maintaining a seamless, zero-dependency environment.
+If `git` is not installed on the system, or if a `git clone` fails due to network/firewall constraints, Rulepack
+automatically falls back to an HTTP tarball download. It parses the Git URL, downloads the appropriate branch/ref as a
+`.tar.gz` archive using Ruby's core HTTP client, and extracts it directly using standard library tools, maintaining a
+seamless, zero-dependency environment.
 
 ## Environment Variables
 

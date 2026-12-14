@@ -1,4 +1,5 @@
 #!/usr/bin/env ruby
+# frozen_string_literal: true
 # Rulepack CLI — single entry point for all Rulepack operations.
 # Dispatch, rendering, and exit-code logic live in lib/rulepack/cli/.
 # Usage: rulepack <command> [options]
