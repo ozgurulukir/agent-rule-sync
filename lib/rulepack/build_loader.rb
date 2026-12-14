@@ -105,8 +105,16 @@ module Rulepack
       source_is_dir = source_path.end_with?('/')
 
       existing = {}
-      (pkg.targets || []).each do |t|
-        existing[t[:platform].to_s] = t
+      (pkg.targets || []).each_with_index do |t, i|
+        platform = t.is_a?(Rulepack::Target) ? t.platform : t[:platform]
+        platform = platform.to_s
+        unless platform.empty?
+          if existing.key?(platform)
+            raise ArgumentError, "targets[#{i}]: duplicate target for platform '#{platform}' (multiple targets per platform are not supported — split into separate packages or merge the targets)"
+          end
+
+          existing[platform] = t
+        end
       end
 
       expanded = platforms.map do |platform_id, platform_cfg|

@@ -8,7 +8,9 @@ module Rulepack
   #
   #   1. Resolves the path relative to the repo root (or absolute/tilde paths).
   #   2. Validates the real path stays inside the repo (symlink attack defense).
-  #   3. Loads the file with `load` so repeated builds pick up code changes.
+  #   3. Loads the file with `load`, cached by mtime so repeated builds
+  #      pick up code changes but unchanged files are not reloaded
+  #      (reloading redefines constants and floods warnings).
   #   4. Returns the concrete processor module/class.
   #
   # Each processor file is expected to define a module named from its file basename
@@ -22,6 +24,11 @@ module Rulepack
   module ProcessorLoader
     module_function
 
+    # [abs_path, kind] => [mtime, processor]. Validation runs on every
+    # call before the cache is consulted, so a cached entry can never
+    # bypass the inside-repo check.
+    LOAD_CACHE = {}
+
     def load_translator(spec)
       load_custom(spec, kind: :translator)
     end
@@ -32,11 +39,19 @@ module Rulepack
 
     def load_custom(spec, kind:)
       custom_path = resolve_path(spec)
-      abs_path = validate_inside_repo(custom_path, kind).to_s
+      validated_path = validate_inside_repo(custom_path, kind)
+      abs_path = validated_path.to_s
+      mtime = validated_path.mtime
+      cache_key = [abs_path, kind]
+
+      cached = LOAD_CACHE[cache_key]
+      return cached[1] if cached && cached[0] == mtime
 
       load(abs_path)
 
-      find_processor(abs_path, kind)
+      processor = find_processor(abs_path, kind)
+      LOAD_CACHE[cache_key] = [mtime, processor]
+      processor
     end
 
     def resolve_path(spec)
