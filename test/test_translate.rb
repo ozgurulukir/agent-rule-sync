@@ -43,6 +43,17 @@ class TestTranslateRuleToSkill < Minitest::Test
   end
 end
 
+class TestTranslateSymbolPkgname < Minitest::Test
+  def test_symbol_pkgname_is_normalized_for_custom_translators
+    # The build pipeline passes pkgname as a Symbol (index keys);
+    # agent_to_opencode derives its title via pkgname.tr when the
+    # content has no H1, which raised on Symbol.
+    content = "No heading here.\n\nBody text.\n"
+    result = run_translator('custom:data/translators/agent_to_opencode.rb', content, pkgname: :'vibe-security')
+    assert_match(/Vibe Security/, result)
+  end
+end
+
 class TestTranslateIdentity < Minitest::Test
   def test_identity_is_alias_for_copy
     content = "# Test\n\nContent."

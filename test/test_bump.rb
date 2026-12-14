@@ -90,30 +90,78 @@ class TestBump < Minitest::Test
     assert_match(/\A\d{4}\.\d{2}\.\d{2}\z/, ver)
   end
 
-  def test_deep_stringify_keys_simple
-    input = { a: 1, b: 'hello' }
-    result = Rulepack::Bump.deep_stringify_keys(input)
-    assert_equal({ 'a' => 1, 'b' => 'hello' }, result)
+  def test_update_pkgbuild_preserves_comments_and_formatting
+    with_tmpdir do |dir|
+      content = <<~YAML
+        ---
+        # top comment
+        pkgname: commented-pkg # trailing comment
+        pkgver: '1.0.0'
+        pkgrel: 3
+        # standalone comment
+        pkgdesc: "keep me"
+        tags:
+          - test # inline comment
+      YAML
+      pkgbuild = dir.join('commented-pkg', 'PKGBUILD')
+      pkgbuild.parent.mkpath
+      pkgbuild.write(content)
+
+      written = Rulepack::Bump.update_pkgbuild({ pkgbuild_path: pkgbuild }, '2.0.0')
+
+      assert_equal true, written
+      expected = content.sub("pkgver: '1.0.0'", "pkgver: '2.0.0'").sub('pkgrel: 3', 'pkgrel: 1')
+      assert_equal expected, pkgbuild.read,
+                   'only the pkgver/pkgrel lines may change; comments and formatting survive byte-for-byte'
+      parsed = YAML.safe_load(pkgbuild.read)
+      assert_equal '2.0.0', parsed['pkgver']
+      assert_equal 1, parsed['pkgrel']
+    end
   end
 
-  def test_deep_stringify_keys_nested
-    input = { a: { b: { c: 2 } } }
-    result = Rulepack::Bump.deep_stringify_keys(input)
-    assert_equal({ 'a' => { 'b' => { 'c' => 2 } } }, result)
+  def test_update_pkgbuild_preserves_double_quoting_and_trailing_comment
+    with_tmpdir do |dir|
+      pkgbuild = dir.join('quoted-pkg', 'PKGBUILD')
+      pkgbuild.parent.mkpath
+      pkgbuild.write("pkgname: quoted-pkg\npkgver: \"1.0.0\" # pinned\npkgrel: 7\n")
+
+      Rulepack::Bump.update_pkgbuild({ pkgbuild_path: pkgbuild }, '2.0.0')
+
+      assert_includes pkgbuild.read, "pkgver: \"2.0.0\" # pinned\n"
+      assert_includes pkgbuild.read, "pkgrel: 1\n"
+    end
   end
 
-  def test_deep_stringify_keys_with_array
-    input = { items: [{ name: 'x' }, { name: 'y' }] }
-    result = Rulepack::Bump.deep_stringify_keys(input)
-    assert_equal({ 'items' => [{ 'name' => 'x' }, { 'name' => 'y' }] }, result)
+  def test_update_pkgbuild_unquoted_stays_unquoted
+    with_tmpdir do |dir|
+      pkgbuild = dir.join('plain-pkg', 'PKGBUILD')
+      pkgbuild.parent.mkpath
+      pkgbuild.write("pkgname: plain-pkg\npkgver: 1.0.0\npkgrel: 2\n")
+
+      Rulepack::Bump.update_pkgbuild({ pkgbuild_path: pkgbuild }, '2.0.0')
+
+      assert_includes pkgbuild.read, "pkgver: 2.0.0\n"
+      refute_includes pkgbuild.read, "pkgver: '2.0.0'"
+    end
   end
 
-  def test_deep_stringify_keys_preserves_scalars
-    input = { num: 42, flag: true, text: 'ok', sym: :thing }
-    result = Rulepack::Bump.deep_stringify_keys(input)
-    assert_equal 42, result['num']
-    assert_equal true, result['flag']
-    assert_equal 'ok', result['text']
+  def test_update_pkgbuild_inserts_pkgrel_after_pkgver_when_absent
+    with_tmpdir do |dir|
+      pkgbuild = dir.join('norel-pkg', 'PKGBUILD')
+      pkgbuild.parent.mkpath
+      pkgbuild.write("pkgname: norel-pkg\npkgver: '0.1.0'\npkgdesc: no pkgrel here\n")
+
+      Rulepack::Bump.update_pkgbuild({ pkgbuild_path: pkgbuild }, '0.2.0')
+
+      lines = pkgbuild.read.lines
+      pkgver_idx = lines.index { |line| line.start_with?('pkgver:') }
+      assert_equal "pkgrel: 1\n", lines[pkgver_idx + 1],
+                   'pkgrel must be inserted immediately after the pkgver line'
+      parsed = YAML.safe_load(pkgbuild.read)
+      assert_equal '0.2.0', parsed['pkgver']
+      assert_equal 1, parsed['pkgrel']
+      assert_equal 'no pkgrel here', parsed['pkgdesc']
+    end
   end
 
   def test_invoke_build_restores_index_when_rebuild_fails
@@ -204,6 +252,67 @@ class TestBump < Minitest::Test
       assert index_path.exist?
       assert_empty Pathname.glob((dir / 'index.yaml.bak.*').to_s),
                    'backups must be cleaned up after a successful rebuild'
+      assert_empty Pathname.glob((dir / 'build.backup.*').to_s),
+                   'the build_dir backup must be cleaned up after a successful rebuild'
+    end
+  end
+
+  def test_invoke_build_restores_build_dir_artifacts_when_rebuild_fails
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+      index_path = build_dir.join('index.yaml')
+      index_path.parent.mkpath
+      index_path.write({ version: 3.0, packages: { 'pkg' => { source_sha256: 'keep' } } }.to_yaml)
+      artifact = build_dir.join('opencode', 'pkg', 'out.md')
+      artifact.parent.mkpath
+      artifact.write('old artifact')
+
+      # Simulate the real Build.run wipe plus partial garbage, then failure.
+      wipe_and_fail = lambda do
+        FileUtils.rm_rf(build_dir)
+        build_dir.mkpath
+        build_dir.join('garbage.txt').write('garbage')
+        Rulepack::Result.new(status: :failure, errors: ['build exploded'])
+      end
+      result = Rulepack::Common.with_paths(Rulepack::Paths.new(root: dir, build_dir: build_dir)) do
+        Rulepack::BuildAll.stub(:run, wipe_and_fail) { Rulepack::Bump.invoke_build }
+      end
+
+      assert result.failure?
+      assert_equal 'old artifact', artifact.read,
+                   'build/ artifacts must be restored, not left wiped/stale, after a failed rebuild'
+      refute build_dir.join('garbage.txt').exist?, 'partial rebuild output must not survive the restore'
+      assert_includes index_path.read, 'keep'
+      assert_empty Pathname.glob((dir / 'build.backup.*').to_s),
+                   'the build_dir backup must be cleaned up after restoring it'
+    end
+  end
+
+  def test_invoke_build_restores_build_dir_artifacts_when_rebuild_raises
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+      index_path = build_dir.join('index.yaml')
+      index_path.parent.mkpath
+      index_path.write({ version: 3.0, packages: { 'pkg' => { source_sha256: 'keep' } } }.to_yaml)
+      artifact = build_dir.join('opencode', 'pkg', 'out.md')
+      artifact.parent.mkpath
+      artifact.write('old artifact')
+
+      wipe_and_raise = lambda do
+        FileUtils.rm_rf(build_dir)
+        raise RuntimeError, 'kaboom'
+      end
+      Rulepack::Common.with_paths(Rulepack::Paths.new(root: dir, build_dir: build_dir)) do
+        Rulepack::BuildAll.stub(:run, wipe_and_raise) do
+          assert_raises(RuntimeError) { Rulepack::Bump.invoke_build }
+        end
+      end
+
+      assert_equal 'old artifact', artifact.read,
+                   'an exception mid-rebuild must still restore the old build/ artifacts'
+      assert_includes index_path.read, 'keep'
+      assert_empty Pathname.glob((dir / 'build.backup.*').to_s),
+                   'the build_dir backup must be cleaned up after restoring it'
     end
   end
 
@@ -324,6 +433,35 @@ class TestBump < Minitest::Test
     assert dash_index, 'Expected -- separator in git ls-remote call'
     assert dash_index < url_index, 'Expected -- before url'
     assert dash_index < ref_index, 'Expected -- before ref'
+  end
+
+  def test_fetch_remote_head_git_picks_exact_ref_among_pattern_matches
+    url = 'https://github.com/example/repo.git'
+    stdout = +"3d5a03d8ecc901d08c33d3ec8387151eff543937\trefs/heads/changeset-release/main\n" \
+             "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf\trefs/heads/main\n"
+    ok_status = Struct.new(:success?).new(true)
+    result = nil
+    Open3.stub :capture3, lambda { |*args| [stdout, '', ok_status] } do
+      result = Rulepack::Bump.fetch_remote_head_git(url, 'main')
+    end
+
+    assert_equal 'dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf', result[:commit]
+  end
+
+  def test_fetch_remote_head_http_rejects_gitlab_without_calling_github_api
+    called = false
+    fetcher = lambda do |*_args|
+      called = true
+      '{}'
+    end
+
+    result = Rulepack::Common.stub(:fetch_with_redirects, fetcher) do
+      Rulepack::Bump.fetch_remote_head_http('https://gitlab.com/example/repo.git', 'main')
+    end
+
+    refute called, 'a GitLab URL must never be sent to the GitHub API'
+    assert_includes result[:error], 'GitLab'
+    assert_includes result[:error], 'Install git'
   end
 
   # ─── Scoped seam (ui:/paths:) ────────────────────────────────────────────────

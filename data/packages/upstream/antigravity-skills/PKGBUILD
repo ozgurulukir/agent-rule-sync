@@ -1,6 +1,6 @@
 ---
 pkgname: antigravity-skills
-pkgver: '2026.05'
+pkgver: '20261213'
 pkgrel: 1
 epoch: 0
 pkgdesc: Skills vault with 300+ ported skills — directory-based collection from Claude Code Agents, installable across all coding agent platforms

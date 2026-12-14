@@ -169,12 +169,27 @@ module Rulepack
     end
 
     def fetch_remote_head_git(url, ref)
+      if url.to_s.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*::/) || url.to_s.start_with?('-')
+        return { error: "Forbidden git transport in URL: #{url}" }
+      end
+
       stdout, stderr, status = Open3.capture3('git', 'ls-remote', '--', url, ref)
       unless status.success?
         return { error: "git ls-remote failed: #{stderr.strip}" }
       end
 
-      commit = stdout.strip.split("\t").first
+      # ls-remote pattern-matches: 'main' also matches refs/heads/*/main
+      # (e.g. changeset-release/main) and HEAD. Pick the exact ref line.
+      wanted_ref = ref.to_s.start_with?('refs/') ? ref.to_s : "refs/heads/#{ref}"
+      commit = nil
+      stdout.each_line do |line|
+        sha, remote_ref = line.strip.split("\t")
+        if remote_ref == wanted_ref || remote_ref == ref.to_s
+          commit = sha
+          break
+        end
+      end
+      commit ||= stdout.strip.split("\t").first if stdout.strip.lines.count == 1
       if commit && commit.match?(/^[0-9a-f]{40}$/i)
         { commit: commit }
       else
@@ -186,7 +201,12 @@ module Rulepack
 
     def fetch_remote_head_http(url, ref)
       clean_url = url.sub(/\.git$/, '')
-      unless clean_url =~ %r{github\.com/([^/]+)/([^/]+)} || clean_url =~ %r{gitlab\.com/([^/]+)/([^/]+)}
+      # The HTTP fallback speaks the GitHub API only — a GitLab URL must not
+      # be sent there (it would query a nonsense GitHub repo).
+      if clean_url =~ %r{gitlab\.com/([^/]+)/([^/]+)}
+        return { error: "Cannot check remote HEAD without git for GitLab URL: #{url}. Install git." }
+      end
+      unless clean_url =~ %r{github\.com/([^/]+)/([^/]+)}
         return { error: "Cannot check remote HEAD without git for non-GitHub/GitLab URL: #{url}" }
       end
 
@@ -315,7 +335,9 @@ module Rulepack
       Time.now.utc.strftime('%Y.%m.%d')
     end
 
-    # Rewrites pkgver/pkgrel in the descriptor. Returns true when the file
+    # Patches pkgver/pkgrel in the descriptor in place, line by line, so
+    # comments, quoting, and every other line survive byte-for-byte (a
+    # whole-file YAML dump would destroy them). Returns true when the file
     # was written, false when the version was already current (no write).
     def update_pkgbuild(info, new_ver)
       path = info[:pkgbuild_path]
@@ -325,26 +347,62 @@ module Rulepack
       old_ver = pkg[:pkgver]
       return false if old_ver == new_ver
 
-      pkg[:pkgver] = new_ver
-      pkg[:pkgrel] = 1
+      lines = raw.lines
+      pkgver_idx = lines.index { |line| line.match?(/\Apkgver:/) }
+      if pkgver_idx
+        lines[pkgver_idx] = replace_pkgver_line(lines[pkgver_idx], new_ver)
+      else
+        pkgver_idx = lines.index { |line| line.match?(/\Apkgname:/) } || -1
+        if pkgver_idx >= 0 && !lines[pkgver_idx].end_with?("\n")
+          lines[pkgver_idx] = "#{lines[pkgver_idx]}\n"
+        end
+        lines.insert(pkgver_idx + 1, "pkgver: #{new_ver}\n")
+        pkgver_idx += 1
+      end
 
-      stringified = deep_stringify_keys(pkg)
-      path.write("#{stringified.to_yaml}\n")
+      pkgrel_idx = lines.index { |line| line.match?(/\Apkgrel:/) }
+      if pkgrel_idx
+        lines[pkgrel_idx] = "pkgrel: 1#{trailing_newline(lines[pkgrel_idx])}"
+      else
+        # The pkgver line may be the last line without a trailing newline.
+        lines[pkgver_idx] = "#{lines[pkgver_idx]}\n" unless lines[pkgver_idx].end_with?("\n")
+        lines.insert(pkgver_idx + 1, "pkgrel: 1\n")
+      end
+
+      path.write(lines.join)
       Rulepack::Common.log "  Updated #{path.basename}: #{old_ver} → #{new_ver}"
       true
     end
 
-    def deep_stringify_keys(obj)
-      case obj
-      when Hash
-        obj.each_with_object({}) do |(k, v), h|
-          h[k.to_s] = deep_stringify_keys(v)
-        end
-      when Array
-        obj.map { |v| deep_stringify_keys(v) }
+    # Rewrites one `pkgver:` line with new_ver, preserving the original
+    # quoting style (single, double, or none) and any trailing comment.
+    def replace_pkgver_line(line, new_ver)
+      newline = trailing_newline(line)
+      body = line.chomp
+      match = body.match(/\A(pkgver:[ \t]*)(.*)\z/)
+      return "pkgver: #{new_ver}#{newline}" unless match
+
+      prefix = match[1]
+      rest = match[2]
+      if rest.start_with?("'") || rest.start_with?('"')
+        quote = rest[0]
+        closing = rest.index(quote, 1)
+        return "pkgver: #{new_ver}#{newline}" unless closing
+
+        "#{prefix}#{quote}#{new_ver}#{quote}#{rest[(closing + 1)..]}#{newline}"
+      elsif rest.start_with?('#')
+        "#{prefix}#{new_ver} #{rest}#{newline}"
       else
-        obj
+        token_end = rest.index(/[ \t]/) || rest.length
+        "#{prefix}#{new_ver}#{rest[token_end..]}#{newline}"
       end
+    end
+
+    def trailing_newline(line)
+      return "\r\n" if line.end_with?("\r\n")
+      return "\n" if line.end_with?("\n")
+
+      ''
     end
 
     def invalidate_cache(pkgname, info, result)
@@ -367,22 +425,24 @@ module Rulepack
 
     # Rebuild after applying version bumps. Build.run wipes build/ and only
     # writes the new index at the very end, so a failed rebuild would leave
-    # no build index at all — back the old one up first and restore it on
+    # no build index at all and stale/missing artifacts behind it — back up
+    # both the index and the whole build_dir first and restore both on
     # failure, whether that failure is a failure Result or a raised
     # exception. Returns the BuildAll Result either way; exceptions are
     # recovered around, then re-raised — never suppressed.
     def invoke_build
       backup_path = Rulepack::BuildIndex.backup
+      build_dir = Rulepack::Common.build_dir
+      build_backup_path = backup_build_dir(build_dir)
 
       result = Rulepack::BuildAll.run
 
       if result.failure?
-        guidance = if Rulepack::BuildIndex.restore(backup_path)
-                     FileUtils.rm_f(backup_path)
-                     'build/index.yaml restored from backup; build/ artifacts are stale — run `rulepack build` to recover.'
-                   else
-                     'no build index backup existed — run `rulepack build` to regenerate build/index.yaml.'
-                   end
+        restored_index = backup_path ? Rulepack::BuildIndex.restore(backup_path) : false
+        restored_dir = restore_build_dir(build_dir, build_backup_path)
+        FileUtils.rm_f(backup_path) if backup_path
+        FileUtils.rm_rf(build_backup_path) if build_backup_path
+        guidance = rebuild_restore_guidance(restored_index, restored_dir)
         return Rulepack::Result.new(
           status: :failure,
           data: result.data,
@@ -392,11 +452,58 @@ module Rulepack
         )
       end
 
+      FileUtils.rm_rf(build_backup_path) if build_backup_path
       Rulepack::BuildIndex.cleanup_backups
       result
     rescue StandardError
-      Rulepack::BuildIndex.restore(backup_path)
+      begin
+        Rulepack::BuildIndex.restore(backup_path) if backup_path
+        restore_build_dir(build_dir, build_backup_path)
+      rescue StandardError => restore_error
+        # The original exception must win — a failed restore is reported,
+        # never allowed to mask it.
+        Rulepack::Common.log_warn "  ⚠ Could not fully restore build/ after failed rebuild: #{restore_error.message}"
+      ensure
+        FileUtils.rm_f(backup_path) if backup_path
+        FileUtils.rm_rf(build_backup_path) if build_backup_path
+      end
       raise
+    end
+
+    # Copies the whole build_dir to a sibling backup dir (next to build/,
+    # NOT inside it — Build.run wipes build/ at rebuild start, which would
+    # destroy an inside backup before it could be restored; same reasoning
+    # as BuildIndex.backup anchoring at the scoped root). Returns the backup
+    # Pathname, or nil when there is no build_dir to back up.
+    def backup_build_dir(build_dir)
+      return nil unless build_dir&.exist?
+
+      backup_path = build_dir.parent.join("#{build_dir.basename}.backup.#{Process.pid}")
+      FileUtils.rm_rf(backup_path) if backup_path.exist?
+      FileUtils.cp_r(build_dir, backup_path)
+      backup_path
+    end
+
+    # Replaces build_dir with its backup copy. Returns true when a backup
+    # existed and was restored, false when there was nothing to restore.
+    def restore_build_dir(build_dir, backup_path)
+      return false unless build_dir && backup_path&.exist?
+
+      FileUtils.rm_rf(build_dir)
+      FileUtils.cp_r(backup_path, build_dir)
+      true
+    end
+
+    def rebuild_restore_guidance(restored_index, restored_dir)
+      if restored_index && restored_dir
+        'build/index.yaml and build/ artifacts restored from backup — run `rulepack build` to verify or regenerate them.'
+      elsif restored_index
+        'build/index.yaml restored from backup; no build/ artifacts backup existed — run `rulepack build` to recover.'
+      elsif restored_dir
+        'build/ artifacts restored from backup, but no build index backup existed — run `rulepack build` to regenerate build/index.yaml.'
+      else
+        'no build index backup existed — run `rulepack build` to regenerate build/index.yaml.'
+      end
     end
   end
 end

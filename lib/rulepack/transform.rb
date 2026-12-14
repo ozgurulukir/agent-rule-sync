@@ -16,7 +16,7 @@ module Rulepack
         raise ArgumentError, "strip-frontmatter transformer is permanently removed. Frontmatter is handled automatically by the SchemaEngine via platform schema (frontmatter: strip). Remove the transformer field from your PKGBUILD."
       when /^custom:(.+)/
         processor = Rulepack::ProcessorLoader.load_transformer(transformer)
-        processor.transform(content, pkgname: pkgname)
+        processor.transform(content, pkgname: pkgname.to_s)
       else
         raise Rulepack::ConfigError, "Unknown transformer: #{transformer}"
       end
@@ -35,7 +35,9 @@ module Rulepack
         content
       when /^custom:(.+)/
         processor = Rulepack::ProcessorLoader.load_translator(translator_cfg)
-        processor.translate(content, args: { pkgname: pkgname }.merge(extra_args))
+        # pkgname arrives as a Symbol from the build pipeline (index keys);
+        # custom processors treat it as a String (pkgname.tr etc.).
+        processor.translate(content, args: { pkgname: pkgname.to_s }.merge(extra_args))
       else
         raise Rulepack::ConfigError, "Unknown translator: #{translator_cfg}"
       end
