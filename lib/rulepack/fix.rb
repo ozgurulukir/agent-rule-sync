@@ -29,7 +29,9 @@ module Rulepack
       target_arg = options[:target]
       project_arg = options[:project_path]
       dry_run = options.fetch(:dry_run, false)
-      auto_mode = options.fetch(:auto, false)
+      # --yes/--noconfirm counts as --auto for orphan removal (the scoped
+      # UI's auto_yes confirm covers the CLI path; this covers direct calls).
+      auto_mode = options.fetch(:auto, false) || options.fetch(:yes, false)
 
       begin
         Rulepack::BuildIndex.load

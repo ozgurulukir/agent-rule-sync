@@ -499,6 +499,15 @@ Text output is byte-stable: each command declares which renderer prints its Resu
 
 So `rulepack verify` exits 1 when drift exists, `rulepack outdated` exits 1 when updates exist, and `rulepack build` exits 1 if any package failed — script-friendly and consistent.
 
+**Headless/automation flags:**
+
+- `--yes` / `--noconfirm` — auto-confirm every prompt (uninstall confirmation, fix orphan removal, install collisions resolve as overwrite). Per-command equivalents still work: `--auto` (fix), `--force` (uninstall).
+- `--quiet` / `-q` — silent on success in text mode (errors and failures still render). Machine formats (`json`/`yaml`/`jsonl`) keep their envelope.
+- Parser errors (invalid `--format`, missing option values) honor the requested `--format` instead of always printing plain text to stderr.
+- `help --format json` emits only the envelope, not the text help.
+- `build --dry-run` is rejected: build rewrites `build/`, so the flag would be a silent no-op. Use `install`/`uninstall --dry-run` to preview deployment.
+- Prompts never fire in pipes or when `CI` is set, even on a tty; the TUI sub-skill selector installs everything when non-interactive (use `--select <names>` to choose).
+
 ---
 
 ## See Also

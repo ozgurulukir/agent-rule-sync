@@ -155,7 +155,7 @@ module Rulepack
           return nil
         end
         selected
-      elsif $stdin.isatty && sub_skills.size.between?(2, 150)
+      elsif Rulepack::Common.ui.interactive? && sub_skills.size.between?(2, 150)
         Rulepack::TuiSelector.prompt_sub_skill_selection(sub_skills, pkgname)
       else
         sub_skills

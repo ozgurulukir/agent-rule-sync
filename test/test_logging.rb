@@ -20,6 +20,7 @@ class TestLogging < Minitest::Test
   end
 
   def teardown
+    Rulepack::Logging.quiet = false
     Rulepack::Logging.log_file = @original_file
     if @original_log_level_env.nil?
       ENV.delete('RULEPACK_LOG_LEVEL')
@@ -64,6 +65,22 @@ class TestLogging < Minitest::Test
       end
       assert_includes err, 'careful'
       assert_includes err, 'boom'
+      assert_equal %w[warn error], events.map { |e| e[:level] }
+    end
+    contents = File.read(@log_file)
+    assert_includes contents, 'WARN: careful'
+    assert_includes contents, 'ERROR: boom'
+  end
+
+  def test_quiet_suppresses_stderr_echo_but_keeps_events_and_file
+    Rulepack::Logging.log_file = @log_file
+    Rulepack::Logging.quiet = true
+    collect_log_events do |events|
+      _out, err = capture_io do
+        Rulepack::Logging.log_warn 'careful'
+        Rulepack::Logging.log_error 'boom'
+      end
+      assert_empty err, 'quiet must silence the stderr echo'
       assert_equal %w[warn error], events.map { |e| e[:level] }
     end
     contents = File.read(@log_file)
