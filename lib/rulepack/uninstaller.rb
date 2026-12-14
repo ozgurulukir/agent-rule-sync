@@ -115,7 +115,7 @@ module Rulepack
           return Rulepack::Result.new(status: :failure, errors: ["Uninstall failed: #{e.message}"])
         end
       ensure
-        Rulepack::InstalledIndex.cleanup_backups rescue nil
+        Rulepack::InstalledIndex.cleanup_backups unless dry_run rescue nil
       end
 
       missing = failed_total.select { |f| f[:reason] == :missing_from_build_index }
