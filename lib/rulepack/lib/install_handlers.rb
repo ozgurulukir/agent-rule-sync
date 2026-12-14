@@ -78,7 +78,11 @@ module Rulepack
         case effective_strategy
         when 'overwrite', 'append' # append doesn't make sense for symlinks, treat as overwrite
           backup_path = Rulepack::Common.backup_file(install_path) if install_path.file? && !install_path.symlink?
-          Rulepack::Transaction.record_journal(ctx, { action: :replace_file, path: install_path, backup: backup_path })
+          # A symlink being replaced has no file backup; journal its target
+          # so rollback can recreate the original link instead of silently
+          # leaving the new one in place.
+          link_target = install_path.readlink.to_s if install_path.symlink?
+          Rulepack::Transaction.record_journal(ctx, { action: :replace_file, path: install_path, backup: backup_path, symlink_target: link_target })
           FileUtils.rm_f(install_path)
           target_rel = built_path.realpath.relative_path_from(install_path.parent.realpath)
           FileUtils.ln_s(target_rel, install_path)
@@ -120,7 +124,11 @@ module Rulepack
           Rulepack::Common.log "    ✓ #{result.capitalize} (marker-based append with backup)"
         when 'overwrite'
           backup_path = Rulepack::Common.backup_file(install_path)
-          Rulepack::Transaction.record_journal(ctx, { action: :replace_file, path: install_path, backup: backup_path })
+          link_target = install_path.readlink.to_s if install_path.symlink?
+          Rulepack::Transaction.record_journal(ctx, { action: :replace_file, path: install_path, backup: backup_path, symlink_target: link_target })
+          # Never cp onto a symlink: FileUtils.cp follows it and would
+          # overwrite the content-addressed store file it points at.
+          FileUtils.rm_f(install_path) if install_path.symlink?
           FileUtils.cp(built_path, install_path)
           Rulepack::Common.log '    ✓ Updated (with backup)'
         when 'ignore'
@@ -178,6 +186,9 @@ module Rulepack
               Rulepack::Common.log "    ✓ Injected (with backup, strategy: #{strategy})"
             when 'ignore'
               Rulepack::Common.log "    ⚠ Collision: #{install_path} exists, skipping"
+              Rulepack::InstallExecute.record_failure(ctx, pkgname.to_s, :collision_skipped,
+                                                      "Collision at #{install_path}; skipped (--on-collision ignore)")
+              return false
             else # stop
               Rulepack::Common.log_error "Collision detected: #{install_path} exists. Use --on-collision to proceed."
               raise Rulepack::StateError, "Collision at #{install_path}"

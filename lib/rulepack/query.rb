@@ -17,21 +17,21 @@ module Rulepack
 
     # Data-returning API: dispatches the subcommand and returns the Result
     # without rendering — the CLI renders via the unified render path.
-    def run(argv = ARGV, paths: nil, ui: nil)
+    def run(argv = ARGV, paths: nil, ui: nil, project_root: nil)
       if ui
-        Rulepack::Common.with_ui(ui) { run(argv, paths: paths) }
+        Rulepack::Common.with_ui(ui) { run(argv, paths: paths, project_root: project_root) }
       elsif paths
-        Rulepack::Common.with_paths(paths) { run_unscoped(argv) }
+        Rulepack::Common.with_paths(paths) { run_unscoped(argv, project_root: project_root) }
       else
-        run_unscoped(argv)
+        run_unscoped(argv, project_root: project_root)
       end
     end
 
-    def run_unscoped(argv = ARGV)
+    def run_unscoped(argv = ARGV, project_root: nil)
       argv = argv.dup
       command = argv.shift || 'help'
 
-      dispatch(command, argv)
+      dispatch(command, argv, project_root: project_root)
     rescue StandardError => e
       Rulepack::Result.new(status: :failure, errors: [e.message])
     end
@@ -40,13 +40,17 @@ module Rulepack
     # subcommand table from the parsed positionals. Library callers keep
     # using run(argv); the subcommand surface itself is unchanged.
     def run_subcommand(options = {}, paths: nil, ui: nil)
-      run(Array(options[:positional]), paths: paths, ui: ui)
+      run(Array(options[:positional]), paths: paths, ui: ui, project_root: options[:project_path])
     end
 
-    def dispatch(command, argv)
+    def dispatch(command, argv, project_root: nil)
       meth = COMMANDS[command]
       if meth
-        send(meth, argv)
+        if meth == :cmd_installed
+          cmd_installed(argv, project_root: project_root)
+        else
+          send(meth, argv)
+        end
       else
         Rulepack::Result.new(
           status: :failure,
@@ -155,6 +159,10 @@ module Rulepack
       orphan_records = []
 
       pkgs.each do |name, pkg|
+        # Without a build index the merged package carries no target info;
+        # flagging every installed record as orphaned would be noise.
+        next if pkg[:available_targets].nil? && pkg[:targets].nil?
+
         Array(pkg[:installed]).each do |rec|
           platform = rec[:platform]
           unless Array(pkg[:available_targets]).include?(platform)
@@ -224,15 +232,17 @@ module Rulepack
         Array(pkg[:installed]).each do |rec|
           platform = rec[:platform]
 
-          unless Array(pkg[:available_targets]).include?(platform)
-            issues << "#{name} installed on #{platform} but no target defined"
+          if build_index && !pkg[:available_targets].nil?
+            unless Array(pkg[:available_targets]).include?(platform)
+              issues << "#{name} installed on #{platform} but no target defined"
+            end
           end
 
           next unless build_index
 
           built = build_index[:packages]&.[](name.to_sym)
           built_checksums = built&.dig(:checksums, :built)
-          checksum = built_checksums&.[](platform.to_s)
+          checksum = built_checksums&.[](platform.to_sym) || built_checksums&.[](platform.to_s)
           issues << "#{name} checksum mismatch on #{platform}" if checksum && rec[:checksum] != checksum
         end
       end
@@ -257,9 +267,13 @@ module Rulepack
       platforms
     end
 
-    def cmd_installed(argv)
+    def cmd_installed(argv, project_root: nil)
       platform = argv.shift || 'opencode'
-      installed(platform)
+      # Tolerate the formerly documented (but never implemented) flag form.
+      if platform == '--platform'
+        platform = argv.shift || 'opencode'
+      end
+      installed(platform, project_root: project_root ? Pathname.new(project_root.to_s) : nil)
     end
 
     def cmd_show(argv)
@@ -304,8 +318,7 @@ module Rulepack
       <<~HELP
         Rulepack Database Query Tool
 
-        Usage: ruby lib/rulepack/query.rb <command> [options]
-        Or:    rulepack query <command> [options]
+        Usage: rulepack query <command> [options]
 
         Commands:
           list-packages, ls        List all packages with metadata
@@ -320,10 +333,10 @@ module Rulepack
           help, h                  Show this help
 
         Examples:
-          ruby lib/rulepack/query.rb ls
-          ruby lib/rulepack/query.rb installed --platform crush
-          ruby lib/rulepack/query.rb show memory
-          ruby lib/rulepack/query.rb search security
+          rulepack query ls
+          rulepack query installed crush
+          rulepack query show memory
+          rulepack query search security
       HELP
     end
 
@@ -344,7 +357,10 @@ module Rulepack
 
       build = Rulepack::BuildIndex.load_or_nil || {}
 
-      build[:packages] ||= {}
+      # Merged query view (build ∪ installed), not a store format: dup the
+      # package hashes so injecting :installed never mutates the loaded
+      # build/installed store hashes.
+      build[:packages] = (build[:packages] || {}).transform_values(&:dup)
       build[:packages].each_key do |name|
         if installed[name]
           build[:packages][name][:installed] = installed[name][:installed]
@@ -356,7 +372,7 @@ module Rulepack
       installed.each do |name, pkg|
         next if build[:packages][name]
 
-        build[:packages][name] = pkg
+        build[:packages][name] = pkg.dup
       end
 
       build

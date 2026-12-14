@@ -68,7 +68,11 @@ module Rulepack
       warn_large_bundle(build_src_dir, sub_skills) unless select_list
 
       selected = select_sub_skills(sub_skills, select_list, pkgname)
-      return false unless selected
+      unless selected
+        Rulepack::InstallExecute.record_failure(ctx, pkgname.to_s, :selection_failed,
+                                                "No sub-skills selected for #{pkgname} (check --select names)")
+        return false
+      end
 
       skills_dir_name = platform_cfg[:skills_dir]
       unless skills_dir_name
@@ -82,7 +86,15 @@ module Rulepack
         return false
       end
 
-      dest_dir = base_path.join(skills_dir_name).join(install_cfg[:target_dir] || '')
+      target_dir_str = (install_cfg[:target_dir] || '').to_s
+      if target_dir_str.strip.empty? || Pathname.new(target_dir_str).absolute? || target_dir_str.split('/').include?('..')
+        msg = "Invalid skill-bundle target_dir '#{target_dir_str}' for #{pkgname}: path traversal not allowed"
+        Rulepack::Common.log_error msg
+        Rulepack::InstallExecute.record_failure(ctx, pkgname.to_s, :invalid_target_dir, msg)
+        return false
+      end
+
+      dest_dir = base_path.join(skills_dir_name).join(target_dir_str)
 
       if dry_run
         selected.each do |ss|
@@ -94,7 +106,11 @@ module Rulepack
         copy_result = copy_sub_skills(build_src_dir, dest_dir, selected, pkgname,
                                       ctx, quiet: quiet)
         return false unless copy_result
-        return true if copy_result == :ignored
+        if copy_result == :ignored
+          Rulepack::InstallExecute.record_failure(ctx, pkgname.to_s, :collision_skipped,
+                                                  "Collision at #{dest_dir}; skipped (--on-collision ignore)")
+          return false
+        end
 
         write_selected_manifest(dest_dir, manifest, pkgname, platform_id, selected)
       end
@@ -171,12 +187,20 @@ module Rulepack
       end
       FileUtils.mkpath(dest_dir)
 
+      dest_root = dest_dir.expand_path.to_s
+      src_root = build_src_dir.expand_path.to_s
       selected.each do |ss|
         if ss['path'] == '.'
           files = ss['files'] || {}
           files.each_key do |rel_path|
             src_file = build_src_dir.join(rel_path)
             dst_file = dest_dir.join(rel_path)
+            # Manifest paths are data: a tampered manifest must not be
+            # able to read/write outside the bundle/destination trees.
+            unless src_file.expand_path.to_s.start_with?(src_root + File::SEPARATOR) &&
+                   dst_file.expand_path.to_s.start_with?(dest_root + File::SEPARATOR)
+              raise Rulepack::StateError, "Skill-bundle path traversal in manifest entry: #{rel_path}"
+            end
             FileUtils.mkpath(dst_file.parent)
             FileUtils.cp(src_file, dst_file)
           end
@@ -184,8 +208,14 @@ module Rulepack
       else
         src_sub = build_src_dir.join(ss['path'])
         dst_sub = dest_dir.join(ss['path'])
+        unless src_sub.expand_path.to_s.start_with?(src_root + File::SEPARATOR) &&
+               dst_sub.expand_path.to_s.start_with?(dest_root + File::SEPARATOR)
+          raise Rulepack::StateError, "Skill-bundle path traversal in manifest entry: #{ss['path']}"
+        end
         FileUtils.mkpath(dst_sub.parent)
         FileUtils.cp_r(src_sub, dst_sub)
+        # Strip any symlinks the source tree carried in (cp_r preserves them).
+        Rulepack::Security.strip_symlinks_in_tree(dst_sub, log_prefix: '⚠') if defined?(Rulepack::Security)
         Rulepack::Common.log "    ✓ Copied sub-skill: #{ss['path']}" unless quiet
       end
       end
@@ -202,6 +232,7 @@ module Rulepack
         generated_at: manifest&.dig('generated_at') || Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
         pkgname: pkgname.to_s,
         platform: platform_id.to_s,
+        source_sha256: manifest&.dig('source_sha256'),
         sub_skills: selected
       }
       dest_dir.join('manifest.json').write(JSON.pretty_generate(selected_manifest))
