@@ -69,6 +69,25 @@ class TestOutdated < Minitest::Test
     refute available.any? { |a| a[:pkgname] == 'up-to-date' }
   end
 
+  def test_available_only_for_targeted_platforms
+    # A package targeting only opencode must not be reported as available
+    # for crush (previously every build package × every platform).
+    index = Rulepack::IO.load_yaml(@build_dir / 'index.yaml')
+    index[:packages][:'opencode-only'] = {
+      pkgname: 'opencode-only', pkgver: '1.0.0',
+      targets: [{ platform: 'opencode', format: 'directory', output: 'only.md' }]
+    }
+    (@build_dir / 'index.yaml').write(index.to_yaml)
+
+    crush = Rulepack::Outdated.run({ target: 'crush' }, paths: @paths)
+    refute crush.data[:available].any? { |a| a[:pkgname] == 'opencode-only' },
+           'opencode-only package must not appear as available for crush'
+
+    opencode = Rulepack::Outdated.run({ target: 'opencode' }, paths: @paths)
+    assert opencode.data[:available].any? { |a| a[:pkgname] == 'opencode-only' && a[:platform] == 'opencode' },
+           'opencode-only package should appear as available for opencode'
+  end
+
   def test_up_to_date_package_not_outdated
     result = Rulepack::Outdated.run({ target: 'opencode' }, paths: @paths)
     refute result.data[:outdated].any? { |o| o[:pkgname] == 'up-to-date' }

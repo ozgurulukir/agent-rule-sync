@@ -310,15 +310,16 @@ module Rulepack
       skipped_outputs = []
       platform_records.each do |rec|
         removed = uninstall_record(rec, target_by_output, platform_cfg, base_path, pkgname, dry_run, ctx)
-        skipped_outputs << rec[:output] unless removed || dry_run
+        skipped_outputs << rec[:output] unless removed
         records.delete(rec) if removed && !dry_run
       end
       return pkgname if skipped_outputs.empty?
 
       # Records whose output has no build-index target (stale index after an
-      # output rename): the files stay on disk and the records stay in the
-      # index. Surface it — a silently skipped removal must not ride a clean
-      # exit 0.
+      # output rename) and no recorded target_path: the files stay on disk
+      # and the records stay in the index. Surface it — a silently skipped
+      # removal must not ride a clean exit 0. Records carrying target_path
+      # are removed via that path instead (see uninstall_record).
       { package: pkgname, reason: :records_skipped, outputs: skipped_outputs,
         removed_any: skipped_outputs.size < platform_records.size }
     end
@@ -327,6 +328,18 @@ module Rulepack
       output = rec[:output]
       target = target_by_output[output]
       unless target
+        # Stale build index (output renamed): the installed record's
+        # target_path still points at the real file, so remove that
+        # directly instead of stranding the record forever.
+        target_path = rec[:target_path]
+        if target_path && !target_path.to_s.empty?
+          if dry_run
+            Rulepack::Emitter.emit(:progress, message: "    [DRY-RUN] Would remove: #{target_path}")
+            return true
+          end
+          remove_path(Pathname.new(target_path.to_s), pkgname, ctx)
+          return true
+        end
         Rulepack::Emitter.emit(:progress, message: "  \u{26a0} No target found for output '#{output}' in #{pkgname}, skipping uninstall")
         return false
       end
@@ -374,16 +387,21 @@ module Rulepack
           raise Rulepack::ConfigError, "Platform #{platform_cfg[:display_name] || platform_cfg} has no skills_dir for skill-bundle"
         end
         target_dir = install_cfg[:target_dir] || raise(Rulepack::ConfigError, "Missing target_dir: #{pkgname}")
+        if Pathname.new(target_dir.to_s).absolute? || target_dir.to_s.split('/').include?('..')
+          raise Rulepack::ConfigError, "Invalid target_dir '#{target_dir}' for #{pkgname}: path traversal not allowed"
+        end
         dest_dir = base_path.join(skills_dir).join(target_dir)
         remove_path(dest_dir, pkgname, ctx)
       else
         install_path = Rulepack::Common.resolve_install_path(platform_cfg, target, base_path)
-        remove_path(install_path, pkgname, ctx)
+        default_type = %w[skill skill-bundle].include?(target[:format]) ? platform_cfg[:skill_install] : platform_cfg[:rule_install]
+        effective_type = install_cfg[:type] || default_type&.[](:type)
+        remove_path(install_path, pkgname, ctx, install_type: effective_type, output: target[:output], platform_cfg: platform_cfg)
       end
     end
 
-    def remove_path(path, pkgname = nil, ctx = nil)
-      if path.exist?
+    def remove_path(path, pkgname = nil, ctx = nil, install_type: nil, output: nil, platform_cfg: nil)
+      if path.exist? || path.symlink?
         if ctx && !ctx.dry_run
           backup_path = Rulepack::Common.backup_file(path)
           if path.directory?
@@ -400,6 +418,27 @@ module Rulepack
             return
           elsif res == :file_removed
             Rulepack::Emitter.emit(:progress, message: "    \u{2713} Removed empty file: #{path}")
+            return
+          end
+
+          # Shared-file installs (inject/append/merges) write into a file
+          # the user owns. Deleting the whole file when no markers match
+          # would destroy user content and other packages' lines.
+          case install_type
+          when 'inject'
+            directive = platform_cfg&.dig(:rule_install, :directive) || '@import'
+            import_line = "#{directive} \"#{output}\""
+            remaining = path.read.lines.reject { |l| l.chomp == import_line }.join
+            if remaining.strip.empty?
+              FileUtils.rm_f(path)
+              Rulepack::Emitter.emit(:progress, message: "    \u{2713} Removed: #{path}")
+            else
+              Rulepack::IO.atomic_write(path, remaining)
+              Rulepack::Emitter.emit(:progress, message: "    \u{2713} Removed import line from: #{path}")
+            end
+            return
+          when 'append', 'structured_inject', 'json_merge', 'yaml_merge'
+            Rulepack::Emitter.emit(:progress, message: "    \u{26a0} Shared file left in place (#{install_type} content not surgically removed): #{path}")
             return
           end
         end

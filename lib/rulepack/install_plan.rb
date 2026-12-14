@@ -10,6 +10,7 @@
 #   - Vendor-skill presence check
 
 require 'pathname'
+require 'json'
 require_relative 'common'
 
 module Rulepack
@@ -73,6 +74,18 @@ module Rulepack
           uninstall_single_package_from_index!(ctx.index, pkgname, ctx.platform_id, project_root: ctx.project_root, ctx: ctx) unless ctx.dry_run
           true
         elsif !ctx.select_list && has_skill_bundle
+          # Same version + same source content already on disk: reinstalling
+          # would uninstall/recreate the whole bundle for no change. The
+          # installed manifest's source_sha256 (written at install time)
+          # is the fingerprint; old manifests without it fall through to
+          # the one-time reinstall below.
+          if skill_bundle_up_to_date?(pkgdata, ctx)
+            unless ctx.quiet
+              ver = Rulepack::Common.format_version(pkgdata[:epoch], pkgdata[:pkgver], pkgdata[:pkgrel])
+              Rulepack::Common.log "  ↺ #{pkgname} already installed (#{ver})"
+            end
+            return false
+          end
           ver = Rulepack::Common.format_version(pkgdata[:epoch], pkgdata[:pkgver], pkgdata[:pkgrel])
           Rulepack::Common.log "  🔄 Restoring #{pkgname} #{ver} all sub-skills"
           uninstall_single_package_from_index!(ctx.index, pkgname, ctx.platform_id, project_root: ctx.project_root, ctx: ctx) unless ctx.dry_run
@@ -95,6 +108,36 @@ module Rulepack
       else
         handle_downgrade(pkgname, pkgdata, existing, ctx)
       end
+    end
+
+    # True when the installed skill-bundle manifest already carries the
+    # candidate source_sha256. ctx.platform_cfg/base_path are set by
+    # InstallExecute before should_install_or_upgrade? runs; every nil
+    # (no cfg, no skills_dir, no target_dir, missing/unparseable manifest)
+    # falls through to a reinstall.
+    def skill_bundle_up_to_date?(pkgdata, ctx)
+      candidate_sha = pkgdata[:source_sha256] || pkgdata['source_sha256'] ||
+                      pkgdata.dig(:checksums, :source) || pkgdata.dig('checksums', 'source')
+      return false if candidate_sha.nil? || candidate_sha.to_s.empty?
+      return false unless ctx.platform_cfg && ctx.base_path
+
+      skills_dir = ctx.platform_cfg[:skills_dir] || ctx.platform_cfg['skills_dir']
+      return false if skills_dir.nil? || skills_dir.to_s.empty?
+
+      target = Array(pkgdata[:targets]).find do |t|
+        t[:platform].to_s == ctx.platform_id.to_s && t[:format].to_s == 'skill-bundle'
+      end
+      return false unless target
+
+      target_dir = (target[:install] || {})[:target_dir] || (target[:install] || {})['target_dir']
+      return false if target_dir.nil? || target_dir.to_s.empty?
+
+      manifest_path = ctx.base_path.join(skills_dir.to_s, target_dir.to_s, 'manifest.json')
+      return false unless manifest_path.exist?
+
+      JSON.parse(manifest_path.read)['source_sha256'] == candidate_sha
+    rescue StandardError
+      false
     end
 
     def handle_downgrade(pkgname, pkgdata, existing, ctx)

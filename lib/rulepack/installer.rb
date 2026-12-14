@@ -117,7 +117,7 @@ module Rulepack
         )
       ensure
         begin
-          Rulepack::InstalledIndex.cleanup_backups
+          Rulepack::InstalledIndex.cleanup_backups unless dry_run
         rescue StandardError => e
           # Best-effort cleanup: never let the cleanup failure (or a logging
           # failure) mask the install outcome this ensure is attached to.
@@ -209,7 +209,7 @@ module Rulepack
         )
       ensure
         begin
-          Rulepack::InstalledIndex.cleanup_backups
+          Rulepack::InstalledIndex.cleanup_backups unless dry_run
         rescue StandardError => e
           # Best-effort cleanup: never let the cleanup failure (or a logging
           # failure) mask the install outcome this ensure is attached to.

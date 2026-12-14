@@ -9,6 +9,8 @@
 require_relative 'helper'
 require 'rulepack/installer'
 require 'rulepack/aggregate'
+require 'json'
+require 'fileutils'
 
 class TestInstallEnvelope < Minitest::Test
   def setup
@@ -186,5 +188,82 @@ class TestInstallEnvelope < Minitest::Test
     result = install(specific_package: 'ruby-agent', dry_run: true)
     assert_equal :partial, result.status
     assert_equal :missing_built_artifact, result.data[:failed_packages].first[:reason]
+  end
+
+  # ─── Skill-bundle same-version reinstall skip ────────────────────────────────
+  # cmp==0 with a skill-bundle used to uninstall+reinstall everything on
+  # every run. When the installed manifest's source_sha256 matches the
+  # candidate, the decision must skip (no uninstall, dest untouched).
+
+  def skill_bundle_pkgdata(sha)
+    { pkgname: 'my-bundle', pkgver: '1.0.0', pkgrel: 1, epoch: 0, source_sha256: sha,
+      targets: [{ platform: 'opencode', format: 'skill-bundle', output: '.',
+                  install: { type: 'copy', target_dir: 'my-bundle' } }] }
+  end
+
+  def skill_bundle_ctx(manifest, select_list: nil)
+    base = @root.join('base')
+    dest = base.join('skills', 'my-bundle')
+    dest.mkpath
+    dest.join('manifest.json').write(JSON.generate(manifest))
+    sentinel = dest.join('sentinel.txt')
+    sentinel.write('keep me')
+    ctx = Rulepack::Install::InstallContext.new(
+      index: { packages: { 'my-bundle' => { installed: [
+        { platform: 'opencode', version: '1.0.0', epoch: 0, pkgrel: 1, output: '.' }
+      ] } } },
+      platform_id: 'opencode', platform_cfg: { skills_dir: 'skills' }, base_path: base,
+      quiet: true, select_list: select_list, dry_run: false, journal: []
+    )
+    [ctx, sentinel]
+  end
+
+  def decide_with_uninstall_spy(pkgdata, ctx)
+    calls = []
+    result = nil
+    Rulepack::InstallPlan.stub(:uninstall_single_package_from_index!, ->(*_a, **_k) { calls << true; true }) do
+      capture_io { result = Rulepack::InstallPlan.should_install_or_upgrade?('my-bundle', pkgdata, ctx) }
+    end
+    [result, calls]
+  end
+
+  def test_skill_bundle_same_version_and_sha_skips_reinstall
+    ctx, sentinel = skill_bundle_ctx({ 'source_sha256' => 'abc123', 'sub_skills' => [] })
+    decision, calls = decide_with_uninstall_spy(skill_bundle_pkgdata('abc123'), ctx)
+    refute decision, 'matching source_sha256 must skip the reinstall'
+    assert_empty calls, 'skip must not uninstall first'
+    assert sentinel.exist?, 'dest dir must be left untouched on skip'
+  end
+
+  def test_skill_bundle_sha_mismatch_reinstalls
+    ctx, _sentinel = skill_bundle_ctx({ 'source_sha256' => 'old-sha', 'sub_skills' => [] })
+    decision, calls = decide_with_uninstall_spy(skill_bundle_pkgdata('abc123'), ctx)
+    assert decision, 'changed source content must reinstall'
+    assert_equal 1, calls.size
+  end
+
+  def test_skill_bundle_legacy_manifest_without_sha_reinstalls_once
+    ctx, _sentinel = skill_bundle_ctx({ 'sub_skills' => [] })
+    decision, calls = decide_with_uninstall_spy(skill_bundle_pkgdata('abc123'), ctx)
+    assert decision, 'manifest without source_sha256 falls through to reinstall'
+    assert_equal 1, calls.size
+  end
+
+  def test_skill_bundle_select_list_still_reinstalls_despite_matching_sha
+    ctx, _sentinel = skill_bundle_ctx({ 'source_sha256' => 'abc123', 'sub_skills' => [] }, select_list: ['sub'])
+    decision, calls = decide_with_uninstall_spy(skill_bundle_pkgdata('abc123'), ctx)
+    assert decision, '--select must keep its reinstall behavior'
+    assert_equal 1, calls.size
+  end
+
+  def test_write_selected_manifest_records_source_sha256
+    dest = @root.join('dest')
+    dest.mkpath
+    Rulepack::SkillBundle.write_selected_manifest(
+      dest, { 'source_sha256' => 'abc123', 'generated_at' => '2026-01-01T00:00:00Z' },
+      'my-bundle', 'opencode', []
+    )
+    written = JSON.parse(dest.join('manifest.json').read)
+    assert_equal 'abc123', written['source_sha256']
   end
 end

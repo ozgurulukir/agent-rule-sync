@@ -32,6 +32,14 @@ module Rulepack
       registry = Rulepack::Common.load_platform_registry
 
       targets = resolve_targets(target_arg, registry, project_arg)
+      unknown = targets.reject { |p| Rulepack::Common.lookup(registry, p) }
+      unless unknown.empty?
+        return Rulepack::Result.new(
+          status: :failure,
+          errors: ["Unknown target platform(s): #{unknown.join(', ')}"]
+        )
+      end
+
       if targets.empty?
         return Rulepack::Result.new(
           status: :success,
@@ -49,7 +57,16 @@ module Rulepack
         installed_pkg = index.dig(:packages, pkgname.to_sym) || index.dig(:packages, pkgname.to_s)
         installed_records = installed_pkg ? Array(installed_pkg[:installed]) : []
 
+        # Only platforms the package actually targets can be "available";
+        # nil (no target info recorded) keeps the legacy all-platforms list.
+        pkg_target_platforms = targeted_platforms(pkgdata)
+
         targets.each do |platform_id|
+          # Only platforms this package actually targets are relevant;
+          # without target info (legacy fixtures) keep the old behavior.
+          pkg_targets = pkgdata[:available_targets] || Array(pkgdata[:targets]).map { |t| t[:platform] }
+          next if pkg_targets && !pkg_targets.empty? && !pkg_targets.map(&:to_s).include?(platform_id.to_s)
+
           record = installed_records.find { |r| r[:platform].to_s == platform_id.to_s }
           if record
             installed_ver = record[:version]
@@ -69,6 +86,8 @@ module Rulepack
               }
             end
           else
+            next if pkg_target_platforms && !pkg_target_platforms.include?(platform_id.to_s)
+
             available << {
               pkgname: pkgname.to_s,
               platform: platform_id.to_s,
@@ -91,6 +110,18 @@ module Rulepack
         },
         messages: messages
       )
+    end
+
+    # Platforms this package targets, from the build record's targets
+    # (falling back to available_targets); nil when neither is recorded.
+    def targeted_platforms(pkgdata)
+      targets = pkgdata[:targets]
+      return targets.map { |t| t[:platform].to_s } if targets && !targets.empty?
+
+      available = pkgdata[:available_targets]
+      return Array(available).map(&:to_s) if available && !Array(available).empty?
+
+      nil
     end
 
     def resolve_targets(target_arg, registry, project_arg)

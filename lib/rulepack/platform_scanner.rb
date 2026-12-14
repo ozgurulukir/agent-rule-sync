@@ -72,7 +72,7 @@ module Rulepack
           next if tracked_paths.include?(child.expand_path.to_s)
           next if tracked_paths.any? { |tp| tp.start_with?(child.expand_path.to_s + File::SEPARATOR) }
 
-          type = infer_type(child, platform_cfg)
+          type = infer_type(child, platform_cfg, base_path)
           orphans << {
             name: child.basename.to_s,
             type: type,
@@ -113,19 +113,23 @@ module Rulepack
       }
     end
 
-    def infer_type(child, platform_cfg)
+    def infer_type(child, platform_cfg, base_path = nil)
       skills_dir = platform_cfg[:skills_dir] ? platform_cfg[:skills_dir].to_s.sub(%r{/\z}, '') : nil
       rules_dir = platform_cfg[:rules_dir] ? platform_cfg[:rules_dir].to_s.sub(%r{/\z}, '') : nil
       agents_dir = platform_cfg[:agents_dir] ? platform_cfg[:agents_dir].to_s.sub(%r{/\z}, '') : nil
 
-      rel = child.relative_path_from(platform_cfg[:base_path] ? Pathname.new(platform_cfg[:base_path]).expand_path : child.parent).to_s
-      case rel
-      when %r{\A#{Regexp.escape(skills_dir)}/} then :skill
-      when %r{\A#{Regexp.escape(rules_dir)}/} then :rule
-      when %r{\A#{Regexp.escape(agents_dir)}/} then :agent
-      else
-        child.directory? ? :skill_bundle : :skill
+      base = base_path ? Pathname.new(base_path.to_s).expand_path
+                        : (platform_cfg[:base_path] ? Pathname.new(Rulepack::Path.expand_user_path(platform_cfg[:base_path].to_s)).expand_path : child.parent)
+      rel = begin
+        child.relative_path_from(base).to_s
+      rescue ArgumentError
+        child.to_s
       end
+      return :skill if skills_dir && (rel.start_with?("#{skills_dir}/") || rel == skills_dir)
+      return :rule if rules_dir && (rel.start_with?("#{rules_dir}/") || rel == rules_dir)
+      return :agent if agents_dir && (rel.start_with?("#{agents_dir}/") || rel == agents_dir)
+
+      child.directory? ? :skill_bundle : :skill
     end
 
     def infer_type_from_format(format, path)

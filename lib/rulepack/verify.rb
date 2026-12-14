@@ -83,7 +83,10 @@ module Rulepack
         total_orphans += platform_result[:orphans].size
       end
 
-      status = total_drifts.positive? || total_orphans.positive? ? :partial : :success
+      # Orphans are manual/foreign items, not drift in rulepack-managed
+      # packages — they are reported in the data but must not fail verify
+      # forever (a hand-installed skill would otherwise pin exit 1).
+      status = total_drifts.positive? ? :partial : :success
 
       Rulepack::Result.new(
         status: status,
@@ -102,14 +105,18 @@ module Rulepack
       items = []
 
       if platform_pkgs.empty?
+        # Still scan for orphans: a platform with nothing installed can
+        # still carry manual files, and verify must not report a clean
+        # bill of health over them.
+        orphans = scan_orphans ? scan_orphans_on_disk(platform_id, platform_cfg, base_path, packages) : []
         return {
           platform_id: platform_id,
           base_path: base_path,
           ok: 0,
           drift: 0,
-          orphans: [],
+          orphans: orphans,
           items: items,
-          message: '  No packages matched or installed.'
+          message: "  No packages matched or installed. #{orphans.size} orphan(s)"
         }
       end
 
