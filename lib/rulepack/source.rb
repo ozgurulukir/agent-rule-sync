@@ -41,6 +41,16 @@ module Rulepack
       # Check versions (informational only, no enforcement)
       Array(versions).each do |tool, version_req|
         next if missing.include?(tool) # skip if tool isn't even installed
+        # Never execute a tool named only by a versions: key (e.g. a
+        # repo-local './evil.sh' from a .rulepack.local.yaml override):
+        # only plain command names resolved on PATH may be probed.
+        next if tool.to_s.include?(File::SEPARATOR) || tool.to_s.include?('\\') || tool.to_s.start_with?('~', '-')
+
+        found_on_path = ENV['PATH'].to_s.split(File::PATH_SEPARATOR).any? do |d|
+          %w[.exe .bat .cmd .com].any? { |ext| File.executable?(File.join(d, "#{tool}#{ext}")) } ||
+            File.executable?(File.join(d, tool.to_s))
+        end
+        next unless found_on_path
 
         version_output = ''
         begin
@@ -137,6 +147,10 @@ module Rulepack
     end
 
     def fetch_git_source(url, ref, dest_dir, depth: nil)
+      if url.to_s.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*::/) || url.to_s.start_with?('-')
+        raise Rulepack::StateError, "Forbidden git transport in URL: #{url}. ext::/fd:: transports execute local commands and are not allowed."
+      end
+
       ref ||= 'main'
       is_commit = ref =~ /^[0-9a-f]{40}$/i
 
@@ -204,6 +218,9 @@ module Rulepack
         redirect_url = response['location']
         unless redirect_url.start_with?('http://', 'https://')
           redirect_url = URI.join(url, redirect_url).to_s
+        end
+        if uri.scheme == 'https' && redirect_url.start_with?('http://')
+          raise Rulepack::StateError, "Refusing https→http redirect downgrade for #{url}"
         end
         fetch_with_redirects(redirect_url, limit - 1)
       else

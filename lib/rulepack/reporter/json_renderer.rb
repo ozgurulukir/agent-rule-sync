@@ -17,14 +17,18 @@ module Rulepack
       def sanitize(obj)
         case obj
         when Hash
-          obj.transform_keys { |k| k.is_a?(Symbol) ? k.to_s : k }
+          obj.transform_keys { |k| sanitize(k.is_a?(Symbol) ? k.to_s : k) }
              .transform_values { |v| sanitize(v) }
         when Array
           obj.map { |v| sanitize(v) }
         when Pathname
-          obj.to_s
+          sanitize(obj.to_s)
         when Symbol
           obj.to_s
+        when String
+          # Invalid UTF-8 (e.g. Latin-1 bytes tagged UTF-8) would make
+          # JSON.generate raise GeneratorError; scrub instead of crashing.
+          obj.valid_encoding? ? obj : obj.scrub
         else
           obj
         end

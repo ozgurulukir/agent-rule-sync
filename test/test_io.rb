@@ -90,4 +90,29 @@ class TestIO < Minitest::Test
     refute_includes content, '# Memory'
     assert_includes content, '# Shell'
   end
+
+  # ─── Stray end marker before a valid block (ordered-pair search) ─────────────
+
+  def test_update_with_stray_end_marker_before_block_is_idempotent
+    @path.write("# Header\n<!-- rulepack:memory end -->\n<!-- rulepack:memory start -->\n# Old\n<!-- rulepack:memory end -->\n")
+    Rulepack::IO.update_marked_content(@path, 'memory', "# Memory v2\n")
+    Rulepack::IO.update_marked_content(@path, 'memory', "# Memory v2\n")
+    content = @path.read
+    assert_equal 1, content.scan('<!-- rulepack:memory start -->').size
+    assert_equal 1, content.scan('# Memory v2').size
+    refute_includes content, '# Old'
+    assert_includes content, '# Header'
+  end
+
+  def test_remove_with_stray_end_marker_before_block_preserves_user_content
+    @path.write("# Header\n<!-- rulepack:memory end -->\n<!-- rulepack:memory start -->\n# Memory\n<!-- rulepack:memory end -->\n\n# Footer\n")
+    result = Rulepack::IO.remove_marked_content(@path, 'memory')
+    assert_equal :removed, result
+    assert @path.exist?
+    content = @path.read
+    assert_includes content, '# Header'
+    assert_includes content, '# Footer'
+    refute_includes content, '# Memory'
+    refute_includes content, '<!-- rulepack:memory start -->'
+  end
 end

@@ -42,16 +42,18 @@ module Rulepack
 
     # Emit an event to all subscribers of that type.
     def emit(event_type, payload = {})
-      @mutex.synchronize do
-        subs = @subscribers[event_type]
-        return unless subs
+      # Snapshot under the mutex, call outside it: a subscriber that
+      # re-entrantly emits or unsubscribes during a normal emit must not
+      # deadlock. This does not make emit signal-trap safe — Mutex#synchronize
+      # in trap context still raises ThreadError.
+      subs = @mutex.synchronize { @subscribers[event_type]&.dup }
+      return unless subs
 
-        subs.each do |block|
-          block.call(payload)
-        rescue StandardError => e
-          # Never let a subscriber crash the emitter
-          $stderr.puts "[emitter] subscriber error on #{event_type}: #{e.message}"
-        end
+      subs.each do |block|
+        block.call(payload)
+      rescue StandardError => e
+        # Never let a subscriber crash the emitter
+        $stderr.puts "[emitter] subscriber error on #{event_type}: #{e.message}"
       end
     end
 

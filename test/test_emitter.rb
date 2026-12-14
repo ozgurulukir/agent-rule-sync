@@ -40,6 +40,27 @@ class TestEmitter < Minitest::Test
     Rulepack::Emitter.emit(:nonexistent, foo: 'bar')
   end
 
+  def test_subscriber_can_unsubscribe_and_emit_reentrantly
+    received = []
+    other = []
+    nested = []
+    sub_id = nil
+    sub_id = Rulepack::Emitter.subscribe(:info) do |p|
+      received << p[:message]
+      Rulepack::Emitter.unsubscribe(sub_id)
+      Rulepack::Emitter.emit(:nested, message: 'nested-event')
+    end
+    Rulepack::Emitter.subscribe(:info) { |p| other << p[:message] }
+    Rulepack::Emitter.subscribe(:nested) { |p| nested << p[:message] }
+
+    Rulepack::Emitter.emit(:info, message: 'first')
+    Rulepack::Emitter.emit(:info, message: 'second')
+
+    assert_equal ['first'], received
+    assert_equal %w[first second], other
+    assert_equal ['nested-event'], nested
+  end
+
   def test_subscriber_error_does_not_crash_emitter
     Rulepack::Emitter.subscribe(:info) { |_p| raise 'oops' }
     Rulepack::Emitter.emit(:info, message: 'crash test')

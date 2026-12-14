@@ -63,6 +63,14 @@ class TestCacheDir < Minitest::Test
     dir = Rulepack::Common.cache_dir('key')
     assert_kind_of Pathname, dir
   end
+
+  def test_rejects_dot_key
+    assert_raises(Rulepack::SecurityError) { Rulepack::Common.cache_dir('.') }
+  end
+
+  def test_rejects_nul_key_with_security_error
+    assert_raises(Rulepack::SecurityError) { Rulepack::Common.cache_dir("a\0b") }
+  end
 end
 
 class TestSourceCached < Minitest::Test
@@ -132,6 +140,15 @@ class TestCacheSource < Minitest::Test
   def test_cache_creates_extracted_dir
     Rulepack::Common.cache_source(@test_key, 'data', source_type: 'content')
     assert (@cache_dir / 'extracted').directory?, 'extracted/ dir should be created'
+  end
+
+  def test_cache_source_replaces_dangling_symlink_at_extracted
+    @cache_dir.mkpath
+    File.symlink('/nonexistent-rulepack-cache-target-xyz', @cache_dir / 'extracted')
+    Rulepack::Common.cache_source(@test_key, 'fresh', source_type: 'content')
+    assert (@cache_dir / 'extracted').directory?
+    refute (@cache_dir / 'extracted').symlink?
+    assert_equal 'fresh', (@cache_dir / 'extracted' / 'source').read
   end
 end
 
@@ -256,6 +273,23 @@ class TestEnforceCacheLimit < Minitest::Test
     ENV['RULEPACK_CACHE_MAX_MB'] = orig if orig
 
     assert @new_dir.exist?, 'cache entry should not be evicted when limit is 0 (disabled)'
+  end
+end
+
+class TestCacheScopedPaths < Minitest::Test
+  def test_cache_dir_and_source_follow_scoped_root
+    Dir.mktmpdir('rulepack-cache-scoped-') do |tmp|
+      root = Pathname.new(tmp)
+      paths = Rulepack::Paths.for_root(root)
+      Rulepack::Common.with_paths(paths) do
+        assert_equal root.join('cache', 'scoped-key'), Rulepack::Common.cache_dir('scoped-key')
+        Rulepack::Common.cache_source('scoped-key', 'scoped content', source_type: 'content')
+        assert_equal 'scoped content', (root.join('cache', 'scoped-key', 'extracted', 'source')).read
+        assert Rulepack::Common.source_cached?('scoped-key')
+        assert_operator Rulepack::Common.cache_total_bytes, :>, 0
+      end
+      refute ROOT.join('cache', 'scoped-key').exist?, 'scoped cache must not write to the real repo cache'
+    end
   end
 end
 

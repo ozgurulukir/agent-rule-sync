@@ -44,7 +44,7 @@ module Rulepack
               "Installed index at #{path} is not valid YAML (#{e.message}). " \
               'Restore it from a backup or delete the file.'
       end
-      if data.nil?
+      if data.nil? || !data.is_a?(Hash)
         raise Rulepack::IndexCorrupt,
               "Installed index at #{path} is empty or not a YAML mapping. " \
               'Restore it from a backup or delete the file.'
