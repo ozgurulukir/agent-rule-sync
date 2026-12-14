@@ -4,6 +4,9 @@
 # Covers: load_pkgbuild, validate_pkgbuild
 
 require_relative 'helper'
+require_relative '../lib/rulepack/models/package'
+require_relative '../lib/rulepack/models/target'
+require_relative '../lib/rulepack/build_loader'
 
 # ─── load_pkgbuild ─────────────────────────────────────────────────────────────
 
@@ -520,6 +523,34 @@ class TestValidatePkgbuild < Minitest::Test
     result = Rulepack::Validation.validate_pkgbuild(pkg, '/fake')
     refute_equal true, result
     assert_match(/install.type must be .copy/, result.to_s)
+  end
+
+  def test_duplicate_platform_targets_rejected
+    pkg = {
+      pkgname: 'dup-pkg', pkgver: '1.0.0', pkgrel: 1, epoch: 0, pkgdesc: 'test', arch: 'any', order: 0,
+      source: [{ type: 'local', path: 'src/file.md' }],
+      targets: [
+        { platform: 'opencode', format: 'directory', output: 'a.md', transformer: 'copy' },
+        { platform: 'opencode', format: 'skill', output: 'b.md', transformer: 'copy' }
+      ]
+    }
+    result = Rulepack::Validation.validate_pkgbuild(pkg, '/fake')
+    refute_equal true, result
+    assert_match(/targets\[1\]: duplicate target for platform 'opencode' \(multiple targets per platform are not supported/, result.to_s)
+  end
+
+  def test_expand_targets_rejects_duplicate_platforms
+    pkg = Rulepack::Package.from_hash(
+      pkgname: 'dup-pkg', pkgver: '1.0.0', pkg_type: 'rule',
+      source: [{ type: 'local', path: 'src/file.md' }],
+      targets: [
+        { platform: 'opencode', format: 'directory', output: 'a.md' },
+        { platform: 'opencode', format: 'skill', output: 'b.md' }
+      ]
+    )
+    platforms = { 'opencode' => { type: 'directory' } }
+    error = assert_raises(ArgumentError) { Rulepack::BuildLoader.expand_targets(pkg, platforms) }
+    assert_match(/targets\[1\]: duplicate target for platform 'opencode' \(multiple targets per platform are not supported/, error.message)
   end
 
   def test_multiple_errors_reported

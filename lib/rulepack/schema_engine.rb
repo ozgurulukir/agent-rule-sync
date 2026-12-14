@@ -23,32 +23,38 @@ module Rulepack
         processed_content = Rulepack::Path.strip_frontmatter(processed_content)
       end
 
-      # 2. Apply emoji policy
+      # 2-4. Emoji, heading, bullet and depth rules apply only outside
+      # YAML frontmatter and fenced code blocks — inside them those
+      # characters are data (frontmatter values, code samples), not
+      # markdown structure. (Setext conversion previously turned the
+      # closing '---' of frontmatter into a '##' heading.)
       if ruleset[:emoji_policy] == 'strip'
-        # Simple regex to strip unicode emojis. 
-        # Matches typical emoji ranges.
         emoji_regex = /[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/
-        processed_content.gsub!(emoji_regex, '')
-        processed_content.gsub!(/ {2,}/, ' ')  # collapse double spaces left by emoji removal
+        processed_content = map_unprotected(processed_content) do |chunk|
+          chunk.gsub(emoji_regex, '').gsub(/ {2,}/, ' ')
+        end
       end
 
-      # 3. Apply heading style normalization
       if ruleset[:heading_style].to_s == 'atx'
-        convert_setext_to_atx!(processed_content)
+        processed_content = map_unprotected(processed_content) do |chunk|
+          chunk.gsub(/^([ \t]*\S.*)\n={3,}[ \t]*$/) { "# #{$1.strip}" }
+               .gsub(/^([ \t]*\S.*)\n-{3,}[ \t]*$/) { "## #{$1.strip}" }
+        end
       end
 
-      # 4. Normalization (bullets & heading depth)
       if ruleset[:bullet_style].to_s == 'dash'
-        # Optimize: global substitution over the entire multi-line string
-        processed_content.gsub!(/^([ \t]*)([*+])([ \t]+)/, '\1-\3')
+        processed_content = map_unprotected(processed_content) do |chunk|
+          chunk.gsub(/^([ \t]*)([*+])([ \t]+)/, '\1-\3')
+        end
       end
 
       if ruleset[:max_heading_depth]
         max_depth = ruleset[:max_heading_depth].to_i
         if max_depth > 0
-          # Optimize: global substitution over the entire multi-line string
-          processed_content.gsub!(/^([ \t]*)(#{Regexp.escape('#' * (max_depth + 1))}#*)([ \t]+)/) do
-            "#{$1}#{'#' * max_depth}#{$3}"
+          processed_content = map_unprotected(processed_content) do |chunk|
+            chunk.gsub(/^([ \t]*)(#{Regexp.escape('#' * (max_depth + 1))}#*)([ \t]+)/) do
+              "#{$1}#{'#' * max_depth}#{$3}"
+            end
           end
         end
       end
@@ -56,11 +62,61 @@ module Rulepack
       processed_content
     end
 
-    # Replaces Setext headings with ATX headings inline
-    def convert_setext_to_atx!(content)
-      # Match line with non-whitespace, followed by newline and then === or ---
-      content.gsub!(/^([ \t]*\S.*)\n={3,}[ \t]*$/) { |m| "# #{$1.strip}" }
-      content.gsub!(/^([ \t]*\S.*)\n-{3,}[ \t]*$/) { |m| "## #{$1.strip}" }
+    # Yield each unprotected chunk (outside frontmatter/fences) through the
+    # block; protected chunks pass through verbatim.
+    def map_unprotected(content)
+      segments(content).map do |chunk, protected_chunk|
+        protected_chunk ? chunk : yield(chunk)
+      end.join
+    end
+
+    # Split content into [chunk, protected?] segments. Protected: a leading
+    # YAML frontmatter block and fenced code blocks (``` or ~~~).
+    def segments(content)
+      result = []
+      buffer = +''
+      protected_buffer = nil
+      flush = lambda do |buf, is_protected|
+        result << [buf, is_protected] unless buf.empty?
+      end
+
+      lines = content.lines
+      in_frontmatter = lines.first&.strip == '---'
+      in_fence = false
+      lines.each_with_index do |line, idx|
+        stripped = line.strip
+        if in_frontmatter
+          protected_buffer = (protected_buffer || +'') + line
+          if idx.positive? && (stripped == '---' || stripped == '...')
+            flush.call(buffer, false); buffer = +''
+            flush.call(protected_buffer, true); protected_buffer = nil
+            in_frontmatter = false
+          end
+          next
+        end
+
+        if stripped.start_with?('```') || stripped.start_with?('~~~')
+          if in_fence
+            protected_buffer = (protected_buffer || +'') + line
+            flush.call(protected_buffer, true); protected_buffer = nil
+            in_fence = false
+          else
+            flush.call(buffer, false); buffer = +''
+            protected_buffer = +line
+            in_fence = true
+          end
+          next
+        end
+
+        if in_fence
+          protected_buffer = (protected_buffer || +'') + line
+        else
+          buffer += line
+        end
+      end
+      flush.call(buffer, false)
+      flush.call(protected_buffer, true) if protected_buffer
+      result
     end
 
     # Resolve effective translator:

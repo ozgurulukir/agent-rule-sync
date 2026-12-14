@@ -119,6 +119,42 @@ class TestTransactionRollback < Minitest::Test
     assert_equal "original-1\n", install_dir.join('file1.txt').read
   end
 
+  def test_failing_journal_entry_does_not_prevent_later_rollbacks
+    ctx = Rulepack::Install::InstallContext.new(dry_run: false, journal: [])
+
+    good_path = @base.join('good.txt')
+    bad_path = @base.join('bad_dir')
+    bad_path.mkpath
+    bad_path.join('inner.txt').write("inner\n")
+
+    # Journal order: good first, bad second. Rollback runs in reverse, so
+    # the bad entry (a directory treated as :create_file — delete raises)
+    # is reverted first and must not block the good entry.
+    Rulepack::Transaction.record_journal(ctx, { action: :create_file, path: good_path })
+    Rulepack::Transaction.record_journal(ctx, { action: :create_file, path: bad_path })
+    good_path.write("good\n")
+
+    capture_io do
+      Rulepack::Transaction.rollback_journal(ctx.journal)
+    end
+
+    refute good_path.exist?, 'later journal entry should still roll back after a failure'
+    assert bad_path.exist?, 'failing entry itself is left in place (logged, not fatal)'
+  end
+
+  def test_transaction_rollback_never_raises_from_journal
+    bad_path = @base.join('bad_dir2')
+    bad_path.mkpath
+    journal = [{ action: :create_file, path: bad_path }]
+
+    outcome = nil
+    capture_io do
+      outcome = Rulepack::Transaction.transaction_rollback(StandardError.new('boom'), nil, journal)
+    end
+    assert_equal false, outcome[:index_restored]
+    assert_nil outcome[:backup]
+  end
+
   def test_check_prerequisites_version_matching
     # Let's mock the tool version parsing by defining prerequisites
     # and ensuring check_prerequisites executes and correctly verifies ruby version.

@@ -40,6 +40,53 @@ class TestProcessorLoader < Minitest::Test
     end
   end
 
+  def test_repeated_load_of_unchanged_file_returns_cached_processor_without_warning
+    first = nil
+    second = nil
+    _out, err = capture_io do
+      first = Rulepack::ProcessorLoader.load_translator('custom:data/translators/rule_to_skill.rb')
+      second = Rulepack::ProcessorLoader.load_translator('custom:data/translators/rule_to_skill.rb')
+    end
+    assert_same first, second
+    refute_match(/already initialized constant/, err)
+  end
+
+  def test_reloads_processor_when_mtime_changes
+    fixture = ROOT.join('test', 'fixtures', 'processors', 'reload_probe_translator.rb')
+    fixture.dirname.mkpath
+    write_probe = lambda do |version|
+      fixture.write(<<~RUBY)
+        # frozen_string_literal: true
+
+        module RulepackTranslator
+          module ReloadProbeTranslator
+            def self.translate(_content, args: {})
+              '#{version}'
+            end
+          end
+        end
+      RUBY
+    end
+
+    begin
+      write_probe.call('v1')
+      processor = Rulepack::ProcessorLoader.load_translator('custom:test/fixtures/processors/reload_probe_translator.rb')
+      assert_equal 'v1', processor.translate('x')
+
+      write_probe.call('v2')
+      future = Time.now + 5
+      File.utime(future, future, fixture.to_s)
+      reloaded = Rulepack::ProcessorLoader.load_translator('custom:test/fixtures/processors/reload_probe_translator.rb')
+      assert_equal 'v2', reloaded.translate('x')
+    ensure
+      fixture.delete if fixture.exist?
+      Rulepack::ProcessorLoader::LOAD_CACHE.delete_if { |key, _| key[0].end_with?('reload_probe_translator.rb') }
+      if RulepackTranslator.const_defined?(:ReloadProbeTranslator, false)
+        RulepackTranslator.send(:remove_const, :ReloadProbeTranslator)
+      end
+    end
+  end
+
   def test_each_translator_has_isolated_namespace
     rule_to_skill = Rulepack::ProcessorLoader.load_translator('custom:data/translators/rule_to_skill.rb')
     rule_to_import = Rulepack::ProcessorLoader.load_translator('custom:data/translators/rule_to_import.rb')

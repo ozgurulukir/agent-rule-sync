@@ -52,6 +52,46 @@ class TestAggregateSkills < Minitest::Test
     assert_match(/crush|goose|droid|codex/, output)
   end
 
+  def test_warns_when_skill_fragments_skipped_because_not_built
+    Dir.mktmpdir('rulepack-aggregate-skip-') do |tmp|
+      root = Pathname.new(tmp)
+      paths = Rulepack::Paths.for_root(root)
+      build_dir = paths.build_dir
+      build_dir.mkpath
+      (build_dir / 'index.yaml').write(<<~YAML)
+        ---
+        version: 3.0
+        packages:
+          pkg-one:
+            order: 1
+            targets:
+              - platform: crush
+                format: skill
+                output: one.md
+          pkg-two:
+            order: 2
+            checksums:
+              built: {}
+            targets:
+              - platform: crush
+                format: skill
+                output: two.md
+          pkg-other:
+            order: 3
+            targets:
+              - platform: opencode
+                format: skill
+                output: three.md
+      YAML
+
+      _out, err = capture_io do
+        Rulepack::Aggregate.run({ target: 'crush' }, paths: paths)
+      end
+
+      assert_match(/2 skill fragment\(s\) skipped for crush \(not built\)/, err)
+    end
+  end
+
   def test_aggregate_creates_vendor_files
     run_aggregate
 

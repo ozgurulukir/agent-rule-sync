@@ -70,16 +70,22 @@ module Rulepack
         # These are the rule/skill packages that target this agent with format 'skill'
         rule_skills = []
 
+        skipped_skill_fragments = 0
+
         index[:packages].each do |pkgname, pkgdata|
           # Check if this package has a built artifact for this agent
           built_checksum = pkgdata[:checksums] && pkgdata[:checksums][:built] && pkgdata[:checksums][:built][agent_id]
-          next unless built_checksum
 
           targets = pkgdata[:targets] || []
           targets.each do |tgt|
             next unless tgt[:platform].to_s == agent_id.to_s
             next unless tgt[:format] == 'skill'
             next unless tgt[:output] # must have output
+
+            unless built_checksum
+              skipped_skill_fragments += 1
+              next
+            end
 
             fragment_path = Rulepack::Common.build_dir.join(agent_id.to_s, pkgname.to_s, tgt[:output])
             if fragment_path.exist?
@@ -90,6 +96,10 @@ module Rulepack
               Rulepack::Common.log_warn "Built artifact missing: #{fragment_path}"
             end
           end
+        end
+
+        if skipped_skill_fragments.positive?
+          Rulepack::Common.log_warn "#{skipped_skill_fragments} skill fragment(s) skipped for #{agent_id} (not built)"
         end
 
         # Sort by order (lower first)

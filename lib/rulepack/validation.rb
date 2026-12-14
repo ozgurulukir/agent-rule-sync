@@ -25,9 +25,23 @@ module Rulepack
 
     # Validate target_dir - no path traversal
     def validate_target_dir(target_dir, pkgname)
-      return unless target_dir.include?('..') || Pathname.new(target_dir).absolute?
+      # '~' / '~user' expand to a home directory at install time
+      # (Path.expand_user_path) and would escape the platform base even
+      # though Pathname does not consider them absolute.
+      if target_dir.include?('..') || Pathname.new(target_dir).absolute? ||
+         target_dir.start_with?('~') || target_dir.include?('\\')
+        raise Rulepack::InvalidPkgbuild, "Invalid target_dir '#{target_dir}' in package '#{pkgname}': path traversal not allowed"
+      end
+    end
 
-      raise Rulepack::InvalidPkgbuild, "Invalid target_dir '#{target_dir}' in package '#{pkgname}': path traversal not allowed"
+    # Git transports that execute a local command (ext::, fd::) must never
+    # reach `git clone` / `git ls-remote` from a data-only PKGBUILD field.
+    def validate_git_url(url, pkgname, errors, index)
+      return unless url.is_a?(String) && !url.empty?
+
+      if url.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*::/) || url.start_with?('-')
+        errors << "source[#{index}] git url '#{url}' in package '#{pkgname}': forbidden transport or leading '-'"
+      end
     end
 
     # ─── PKGBUILD Structure Validation ───────────────────────────────────────────
@@ -94,6 +108,7 @@ module Rulepack
           errors << "source[#{i}] url type requires valid sha256" unless src[:sha256] =~ /\A[0-9a-f]{64}\z/i
         when 'git'
           errors << "source[#{i}] git type requires url" unless src[:url].is_a?(String) && !src[:url].empty?
+          validate_git_url(src[:url], pkg.pkgname, errors, i)
           errors << "source[#{i}] git ref must be string" if src.key?(:ref) && !src[:ref].is_a?(String)
           errors << "source[#{i}] git path must be string" if src.key?(:path) && !src[:path].is_a?(String)
           errors << "source[#{i}] git depth must be integer" if src.key?(:depth) && !src[:depth].is_a?(Integer)
@@ -136,9 +151,17 @@ module Rulepack
       return unless targets.is_a?(Array)
 
       valid_formats = %w[directory import skill skill-bundle agent]
+      seen_platforms = {}
       targets.each_with_index do |raw, i|
         t = raw.is_a?(Rulepack::Target) ? raw : Rulepack::Target.from_hash(raw)
         errors << "targets[#{i}]: missing platform" unless t.platform.is_a?(String) && !t.platform.empty?
+        if t.platform.is_a?(String) && !t.platform.empty?
+          if seen_platforms.key?(t.platform)
+            errors << "targets[#{i}]: duplicate target for platform '#{t.platform}' (multiple targets per platform are not supported — split into separate packages or merge the targets)"
+          else
+            seen_platforms[t.platform] = i
+          end
+        end
         if t.format && !valid_formats.include?(t.format)
           errors << "targets[#{i}]: invalid format '#{t.format}' (must be #{valid_formats.join('/')})"
         end

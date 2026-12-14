@@ -23,7 +23,13 @@ module Rulepack
         reason = backup_path ? 'restore failed' : 'no backup available'
         Rulepack::Common.log_error "Transaction failed (#{error.message}). Index NOT restored (#{reason})."
       end
-      rollback_journal(journal) if journal
+      if journal
+        begin
+          rollback_journal(journal)
+        rescue StandardError => e
+          Rulepack::Common.log_error "Journal rollback FAILED: #{e.message}"
+        end
+      end
       { index_restored: restored, backup: backup_path&.to_s }
     end
 
@@ -36,39 +42,48 @@ module Rulepack
       return unless journal && !journal.empty?
       Rulepack::Common.log "  🔄 Rolling back #{journal.size} filesystem change(s)..."
 
-      # Revert changes in REVERSE order of application
+      # Revert changes in REVERSE order of application. One failing entry
+      # must not prevent the remaining entries from rolling back.
       journal.reverse_each do |entry|
         path = entry[:path]
         action = entry[:action]
         backup = entry[:backup]
 
-        case action
-        when :create_file
-          if path.exist? || path.symlink?
-            path.delete
-            Rulepack::Common.log "    ✓ Deleted created file: #{path}"
-          end
-        when :create_dir
-          if path.exist? && path.directory?
-            FileUtils.rm_rf(path)
-            Rulepack::Common.log "    ✓ Deleted created directory: #{path}"
-          end
-        when :replace_file, :modify_file
-          if backup && backup.exist?
-            path.delete if path.exist? || path.symlink?
-            if backup.directory?
-              FileUtils.cp_r(backup, path)
-            else
-              FileUtils.cp(backup, path)
+        begin
+          case action
+          when :create_file
+            if path.exist? || path.symlink?
+              path.delete
+              Rulepack::Common.log "    ✓ Deleted created file: #{path}"
             end
-            Rulepack::Common.log "    ✓ Restored file: #{path} (from backup)"
+          when :create_dir
+            if path.exist? && path.directory?
+              FileUtils.rm_rf(path)
+              Rulepack::Common.log "    ✓ Deleted created directory: #{path}"
+            end
+          when :replace_file, :modify_file
+            if backup && backup.exist?
+              path.delete if path.exist? || path.symlink?
+              if backup.directory?
+                FileUtils.cp_r(backup, path)
+              else
+                FileUtils.cp(backup, path)
+              end
+              Rulepack::Common.log "    ✓ Restored file: #{path} (from backup)"
+            elsif entry[:symlink_target]
+              FileUtils.rm_rf(path) if path.exist? || path.symlink?
+              FileUtils.ln_s(entry[:symlink_target], path)
+              Rulepack::Common.log "    ✓ Restored symlink: #{path} → #{entry[:symlink_target]}"
+            end
+          when :replace_dir
+            if backup && backup.exist?
+              FileUtils.rm_rf(path) if path.exist?
+              FileUtils.cp_r(backup, path)
+              Rulepack::Common.log "    ✓ Restored directory: #{path} (from backup)"
+            end
           end
-        when :replace_dir
-          if backup && backup.exist?
-            FileUtils.rm_rf(path) if path.exist?
-            FileUtils.cp_r(backup, path)
-            Rulepack::Common.log "    ✓ Restored directory: #{path} (from backup)"
-          end
+        rescue StandardError => e
+          Rulepack::Common.log_error "Failed to roll back #{action} for #{path}: #{e.message}"
         end
       end
     end

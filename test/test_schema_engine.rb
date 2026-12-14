@@ -42,6 +42,24 @@ class TestSchemaEngine < Minitest::Test
     assert_match(/Here is some text with emojis and normal text\./, result)
   end
 
+  def test_emoji_strip_collapses_prose_spaces_but_preserves_fenced_code
+    content = <<~MD
+      Prose  with  double  spaces 🚀 here.
+      ```ruby
+      x  =  1
+        indented  code
+      ```
+      After  fence  🚀 text.
+    MD
+    profile = { skills: { emoji_policy: 'strip' } }
+    result = Rulepack::SchemaEngine.apply(content, profile, 'skill')
+    assert_includes result, "Prose with double spaces here.\n"
+    assert_includes result, "x  =  1\n"
+    assert_includes result, "  indented  code\n"
+    assert_includes result, "After fence text.\n"
+    refute_match(/🚀/, result)
+  end
+
   def test_both_strip_frontmatter_and_emojis
     profile = { rules: { frontmatter: 'strip', emoji_policy: 'strip' } }
     result = Rulepack::SchemaEngine.apply(@sample_content, profile, 'directory')
