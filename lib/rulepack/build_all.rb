@@ -25,6 +25,15 @@ module Rulepack
     end
 
     def run_unscoped(options = {})
+      # Build cleans and rewrites build/; a --dry-run here would silently
+      # run the real thing. Reject it instead of ignoring the flag.
+      if options[:dry_run]
+        return Rulepack::Result.new(
+          status: :failure,
+          errors: ['build does not support --dry-run. Use install/uninstall --dry-run to preview deployment.']
+        )
+      end
+
       build_result = Rulepack::Build.run(options)
       return build_result if build_result.failure?
 

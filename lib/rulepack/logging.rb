@@ -18,6 +18,7 @@ module Rulepack
     @_default_log_file = Pathname.new(__dir__).parent.parent.join('build', 'install.log')
     @_log_level = nil
     @_show_timing = false
+    @_quiet = false
 
     def log_file
       @_default_log_file
@@ -43,6 +44,17 @@ module Rulepack
       @_show_timing = val
     end
 
+    # Quiet (--quiet): suppresses the stderr echo of log_warn/log_error.
+    # Events and the log file are unaffected — quiet governs visibility,
+    # not recording. Set per CLI run by the Runner.
+    def quiet
+      @_quiet
+    end
+
+    def quiet=(val)
+      @_quiet = val
+    end
+
     # ─── Logging Methods ────────────────────────────────────────────────────────
 
     # Emit a narration event (level-filtered) and append the timestamped line
@@ -63,13 +75,13 @@ module Rulepack
     end
 
     def log_error(msg, log_file: nil)
-      warn "❌ #{msg}"
+      warn "❌ #{msg}" unless @_quiet
       Emitter.emit(:error, message: msg)
       log("ERROR: #{msg}", level: :error, log_file: log_file)
     end
 
     def log_warn(msg, log_file: nil)
-      warn "⚠️  #{msg}"
+      warn "⚠️  #{msg}" unless @_quiet
       Emitter.emit(:warn, message: msg)
       log("WARN: #{msg}", level: :warn, log_file: log_file)
     end

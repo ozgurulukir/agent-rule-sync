@@ -8,11 +8,15 @@
 # instead of flipping environment variables.
 module Rulepack
   class UI
-    attr_reader :stdin, :stdout
+    attr_reader :stdin, :stdout, :auto_yes
 
-    def initialize(stdin: $stdin, stdout: $stdout)
+    # auto_yes (--yes/--noconfirm): confirmations answer yes without
+    # prompting and collisions resolve as overwrite. Threaded by the CLI
+    # runner from the parsed options; library callers may pass it directly.
+    def initialize(stdin: $stdin, stdout: $stdout, auto_yes: false)
       @stdin = stdin
       @stdout = stdout
+      @auto_yes = auto_yes
     end
 
     # The process-wide instance used by callers that have no ui: threaded to
@@ -21,14 +25,16 @@ module Rulepack
       @default ||= new
     end
 
+    # A tty pair is interactive only outside CI: CI runners may allocate a
+    # pty, and headless contexts must never prompt regardless.
     def interactive?
-      @stdin.isatty && @stdout.isatty
+      @stdin.isatty && @stdout.isatty && !ENV['CI']
     end
 
     # Headless contexts (CI, pipes) must never prompt — callers treat this as
     # "answer no to everything interactive".
     def headless?
-      !interactive? || ENV['CI']
+      !interactive?
     end
 
     # Run block under a spinner. No-op wrapper when headless or in debug.
@@ -85,8 +91,10 @@ module Rulepack
       input.strip
     end
 
-    # Yes/no confirmation; returns true only on explicit yes. EOF => false.
+    # Yes/no confirmation; returns true only on explicit yes (or auto_yes).
+    # EOF => false.
     def confirm(prompt)
+      return true if @auto_yes
       return false unless interactive?
 
       @stdout.print "\n  \e[33m?\e[0m #{prompt} [y/N] "
@@ -99,8 +107,10 @@ module Rulepack
     end
 
     # Collision resolution prompt. Returns one of
-    # 'overwrite' | 'append' | 'ignore' | 'stop'; non-interactive => 'stop'.
+    # 'overwrite' | 'append' | 'ignore' | 'stop'; auto_yes => 'overwrite',
+    # non-interactive => 'stop'.
     def collision_prompt(install_path)
+      return 'overwrite' if @auto_yes
       return 'stop' unless interactive?
 
       loop do
