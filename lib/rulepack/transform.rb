@@ -16,7 +16,10 @@ module Rulepack
         raise ArgumentError, "strip-frontmatter transformer is permanently removed. Frontmatter is handled automatically by the SchemaEngine via platform schema (frontmatter: strip). Remove the transformer field from your PKGBUILD."
       when /^custom:(.+)/
         processor = Rulepack::ProcessorLoader.load_transformer(transformer)
-        processor.transform(content, pkgname: pkgname)
+        # pkgname&.to_s preserves nil (processors fall back to 'unknown');
+        # to_s would turn nil into "" and defeat that fallback. Symbols
+        # from the build pipeline are normalized to String.
+        processor.transform(content, pkgname: pkgname&.to_s)
       else
         raise Rulepack::ConfigError, "Unknown transformer: #{transformer}"
       end
@@ -35,7 +38,16 @@ module Rulepack
         content
       when /^custom:(.+)/
         processor = Rulepack::ProcessorLoader.load_translator(translator_cfg)
-        processor.translate(content, args: { pkgname: pkgname }.merge(extra_args))
+        # pkgname arrives as a Symbol from the build pipeline (index keys);
+        # custom processors treat it as a String (pkgname.tr etc.).
+        # pkgname&.to_s preserves nil so processors' `|| 'unknown'`
+        # fallback fires. extra_args is merged FIRST and the normalized
+        # pkgname LAST, so a Symbol pkgname smuggled in via extra_args
+        # (under either key spelling) cannot reintroduce a Symbol.
+        normalized_args = (extra_args || {}).dup
+        normalized_args.delete(:pkgname)
+        normalized_args.delete('pkgname')
+        processor.translate(content, args: normalized_args.merge(pkgname: pkgname&.to_s))
       else
         raise Rulepack::ConfigError, "Unknown translator: #{translator_cfg}"
       end

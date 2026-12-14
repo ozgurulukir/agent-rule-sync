@@ -1,6 +1,6 @@
 ---
 pkgname: anthropics-skills
-pkgver: '2026.05'
+pkgver: '20261204'
 pkgrel: 1
 epoch: 0
 pkgdesc: Official Anthropic skills collection — 17 skills including MCP builder, webapp testing, document creation, and Claude API integration

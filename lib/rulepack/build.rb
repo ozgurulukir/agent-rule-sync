@@ -62,7 +62,6 @@ module Rulepack
             errors: ["❌ Build failed: No matching platforms found for target '#{options[:target]}'."]
           )
         end
-        Rulepack::Emitter.emit(:progress, message: "🎯 Filtering targets for platform(s): #{target_list.join(', ')}")
         Rulepack::Emitter.emit(:progress, message: "🎯 Filtering targets for platform(s): #{target_list.join(', ')}\n\n")
       end
 
@@ -73,7 +72,6 @@ module Rulepack
       # ─── Discover PKGBUILDs ────────────────────────────────────────────────────────
 
       pkgbuilds = BuildLoader.discover_pkgbuilds
-      Rulepack::Emitter.emit(:progress, message: "📦 Found #{pkgbuilds.size} package(s)")
       Rulepack::Emitter.emit(:progress, message: "📦 Found #{pkgbuilds.size} package(s)\n\n")
 
       # ─── Build each package ─────────────────────────────────────────────────────────

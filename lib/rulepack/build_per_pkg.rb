@@ -136,10 +136,8 @@ module Rulepack
         source_content, source_sha256 = Rulepack::Common.cached_fetch_url(url, expected)
         # NOTE: we intentionally do not rewrite the source PKGBUILD here.
         # Fetched checksums are stored in build/index.yaml; the PKGBUILD remains
-        # the canonical user-editable descriptor.
-        if expected && expected != source_sha256
-          Rulepack::Common.log_warn "  ⚠ SHA256 mismatch for #{pkgname}: PKGBUILD has #{expected[0..7]}, fetched #{source_sha256[0..7]}. Update the PKGBUILD sha256 field."
-        end
+        # the canonical user-editable descriptor. (cached_fetch_url raises on
+        # a checksum mismatch, so no mismatch warning is needed here.)
       when 'git'
         git_url = src_cfg[:url]
         git_ref = src_cfg[:ref] || 'main'
