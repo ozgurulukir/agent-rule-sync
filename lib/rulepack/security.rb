@@ -13,6 +13,9 @@ module Rulepack
     # Used after cp_r to ensure untrusted git/url sources cannot plant symlinks
     # that later File.write / File.read calls would follow out of the build dir.
     def strip_symlinks_in_tree(root, log_prefix: nil)
+      # Never descend through a symlinked root: callers pass extracted trees
+      # they own, so a symlink root points outside the tree being stripped.
+      return if File.symlink?(root)
       return unless Dir.exist?(root)
 
       # Walk manually and never descend into a symlinked directory:
@@ -21,7 +24,16 @@ module Rulepack
       stack = [root.to_s]
       until stack.empty?
         dir = stack.pop
-        Dir.children(dir).each do |name|
+        begin
+          children = Dir.children(dir)
+        rescue Errno::EACCES => e
+          Rulepack::Logging.log_warn "Cannot list #{dir} while stripping symlinks: #{e.message}"
+          next
+        rescue Errno::ENOENT
+          next
+        end
+
+        children.each do |name|
           entry = File.join(dir, name)
           if File.symlink?(entry)
             File.unlink(entry)
@@ -31,6 +43,8 @@ module Rulepack
           elsif File.directory?(entry)
             stack << entry
           end
+        rescue Errno::EACCES => e
+          Rulepack::Logging.log_warn "Cannot strip symlink entry #{entry}: #{e.message}"
         rescue Errno::ENOENT
           next
         end

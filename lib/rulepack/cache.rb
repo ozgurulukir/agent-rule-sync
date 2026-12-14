@@ -23,7 +23,8 @@ module Rulepack
       # Cache keys are digests/commit-path hashes only. A key carrying a
       # separator or '..' (e.g. a tampered build/index.yaml source_sha256
       # reaching bump --apply's rm_rf) must never escape the cache root.
-      if key_str.empty? || key_str.include?('/') || key_str.include?('\\') ||
+      if key_str.empty? || key_str == '.' || key_str.include?("\0") ||
+         key_str.include?('/') || key_str.include?('\\') ||
          key_str.include?('..') || Pathname.new(key_str).absolute?
         raise Rulepack::SecurityError, "Invalid cache key: #{key_str.inspect}"
       end
@@ -107,7 +108,7 @@ module Rulepack
       # Re-fetching under an existing key must not merge stale files into
       # the new tree: clear the extracted dir first (cp_r into an existing
       # dir nests instead of replacing).
-      FileUtils.rm_rf(extracted) if extracted.exist?
+      FileUtils.rm_rf(extracted) if extracted.exist? || extracted.symlink?
       case source_type
       when 'content'
         extracted.mkpath

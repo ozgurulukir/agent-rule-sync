@@ -80,10 +80,10 @@ module Rulepack
       if path.exist?
         existing = path.read
         start_idx = existing.index(start_marker)
-        end_idx = existing.index(end_marker)
-        if start_idx && end_idx && start_idx < end_idx
-          # Replace existing block. Reversed markers (end before start)
-          # never match the pattern — treat them as absent and append.
+        end_idx = start_idx && existing.index(end_marker, start_idx)
+        if start_idx && end_idx
+          # Replace existing block. Ordered-pair search: a stray end marker
+          # before the first start is ignored, not treated as this block's end.
           pattern = /#{Regexp.escape(start_marker)}.*?#{Regexp.escape(end_marker)}/m
           # Replace the FIRST block in place and drop any duplicate blocks
           # of the same package after it: verify_checksum hashes all blocks
@@ -126,10 +126,10 @@ module Rulepack
 
       content = path.read
       start_idx = content.index(start_marker)
-      end_idx = content.index(end_marker)
-      # Reversed markers: the pattern below can never match, so claiming
-      # :removed while leaving the file untouched would lie to callers.
-      return :not_found unless start_idx && end_idx && start_idx < end_idx
+      end_idx = start_idx && content.index(end_marker, start_idx)
+      # Ordered-pair search: a stray end marker before the first start does
+      # not hide a later valid block.
+      return :not_found unless start_idx && end_idx
 
       # Excise each marked region by index splicing, tidying only the seam
       # where the block was. Never reformat the rest of the user's file:

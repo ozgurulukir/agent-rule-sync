@@ -47,6 +47,43 @@ class TestSymlinkHardeningBuild < Minitest::Test
       refute (src / '.evil_link').symlink?, 'dotfile symlink must be removed'
     end
   end
+
+  def test_build_strip_does_not_descend_through_symlinked_root
+    with_tmpdir do |base|
+      target = base / 'target'
+      target.mkpath
+      (target / 'real.md').write('# real')
+      File.symlink('/etc/hostname', target / 'evil.md')
+      link = base / 'root-link'
+      File.symlink(target.expand_path, link)
+
+      Rulepack::Security.strip_symlinks_in_tree(link)
+
+      assert (target / 'real.md').file?, 'target file must remain'
+      assert (target / 'evil.md').symlink?, 'symlinked root must not be descended into'
+    end
+  end
+
+  def test_build_strip_continues_past_unreadable_subdir
+    skip 'chmod 000 is ineffective as root' if Process.uid.zero?
+
+    with_tmpdir do |src|
+      (src / 'real.md').write('# real')
+      File.symlink('/etc/hostname', src / 'evil.md')
+      locked = src / 'locked'
+      locked.mkpath
+      (locked / 'note.md').write('# nested')
+      File.chmod(0o000, locked)
+      begin
+        Rulepack::Security.strip_symlinks_in_tree(src)
+      ensure
+        File.chmod(0o755, locked)
+      end
+
+      assert (src / 'real.md').file?, 'regular file must remain'
+      refute (src / 'evil.md').symlink?, 'symlink must be removed despite unreadable subdir'
+    end
+  end
 end
 
 class TestSymlinkHardeningManifest < Minitest::Test

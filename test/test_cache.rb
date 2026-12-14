@@ -63,6 +63,14 @@ class TestCacheDir < Minitest::Test
     dir = Rulepack::Common.cache_dir('key')
     assert_kind_of Pathname, dir
   end
+
+  def test_rejects_dot_key
+    assert_raises(Rulepack::SecurityError) { Rulepack::Common.cache_dir('.') }
+  end
+
+  def test_rejects_nul_key_with_security_error
+    assert_raises(Rulepack::SecurityError) { Rulepack::Common.cache_dir("a\0b") }
+  end
 end
 
 class TestSourceCached < Minitest::Test
@@ -132,6 +140,15 @@ class TestCacheSource < Minitest::Test
   def test_cache_creates_extracted_dir
     Rulepack::Common.cache_source(@test_key, 'data', source_type: 'content')
     assert (@cache_dir / 'extracted').directory?, 'extracted/ dir should be created'
+  end
+
+  def test_cache_source_replaces_dangling_symlink_at_extracted
+    @cache_dir.mkpath
+    File.symlink('/nonexistent-rulepack-cache-target-xyz', @cache_dir / 'extracted')
+    Rulepack::Common.cache_source(@test_key, 'fresh', source_type: 'content')
+    assert (@cache_dir / 'extracted').directory?
+    refute (@cache_dir / 'extracted').symlink?
+    assert_equal 'fresh', (@cache_dir / 'extracted' / 'source').read
   end
 end
 
