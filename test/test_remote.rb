@@ -95,8 +95,9 @@ class TestLockfile < Minitest::Test
   def test_add_and_check_locked
     lock = Rulepack::Lockfile.new(@lock_path)
     lock.add('memory', version: '1.0.0', source_sha256: 'abc123')
-    assert lock.locked?('memory', version: '1.0.0')
-    refute lock.locked?('memory', version: '2.0.0')
+    assert lock.locked?('memory', version: '1.0.0', source_sha256: 'abc123')
+    refute lock.locked?('memory', version: '1.0.0')
+    refute lock.locked?('memory', version: '2.0.0', source_sha256: 'abc123')
     refute lock.locked?('shell')
   end
 
@@ -132,7 +133,7 @@ class TestLockfile < Minitest::Test
     lock.write!
 
     reloaded = Rulepack::Lockfile.new(@lock_path)
-    assert reloaded.locked?('memory', version: '1.0.0')
+    assert reloaded.locked?('memory', version: '1.0.0', source_sha256: 'abc123')
     assert reloaded.locked?('shell', version: '2.0.0')
     assert_equal 2, reloaded.entries.size
   end
@@ -143,5 +144,26 @@ class TestLockfile < Minitest::Test
     entries = lock.entries
     entries['new'] = { 'version' => '1' }
     refute lock.locked?('new'), 'entries must return a dup'
+  end
+
+  def test_load_rejects_integer_entry
+    @lock_path.write({ 'version' => 1, 'packages' => { 'memory' => 123 } }.to_yaml)
+    error = assert_raises(Rulepack::StateError) { Rulepack::Lockfile.new(@lock_path) }
+    assert_match(/corrupt/, error.message)
+    assert_match(/Fix or delete it/, error.message)
+  end
+
+  def test_load_rejects_string_entry
+    @lock_path.write("version: 1\npackages:\n  memory: not-a-mapping\n")
+    error = assert_raises(Rulepack::StateError) { Rulepack::Lockfile.new(@lock_path) }
+    assert_match(/corrupt/, error.message)
+    assert_match(/Fix or delete it/, error.message)
+  end
+
+  def test_load_rejects_disallowed_class_payload
+    @lock_path.write("---\nversion: 1\npackages:\n  memory: !ruby/object:OpenStruct { table: { version: '1.0.0' } }\n")
+    error = assert_raises(Rulepack::StateError) { Rulepack::Lockfile.new(@lock_path) }
+    assert_match(/not valid YAML/, error.message)
+    assert_match(/Fix or delete it/, error.message)
   end
 end

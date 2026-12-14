@@ -42,12 +42,16 @@ module Rulepack
           next
         end
 
-        # install --locked: the pinned (version, source_sha256) tuple must
-        # match the build-index candidate, or the package is skipped as a
-        # failed_packages entry (:partial) — previews included.
+        # install --locked: the pinned (version, pkgrel, epoch, source_sha256)
+        # tuple must match the build-index candidate, or the package is skipped
+        # as a failed_packages entry (:partial) — previews included.
         if ctx.locked_mode
           begin
-            ctx.lockfile.enforce!(pkgname.to_s, version: pkgdata[:pkgver], source_sha256: pkgdata[:source_sha256])
+            candidate_sha = pkgdata[:source_sha256]
+            candidate_sha = pkgdata.dig(:checksums, :source) if candidate_sha.to_s.strip.empty?
+            candidate_sha = nil if candidate_sha.to_s.strip.empty?
+            ctx.lockfile.enforce!(pkgname.to_s, version: pkgdata[:pkgver], source_sha256: candidate_sha,
+                                  pkgrel: pkgdata[:pkgrel], epoch: pkgdata[:epoch])
           rescue Rulepack::StateError => e
             Rulepack::Common.log_warn e.message
             record_failure(ctx, pkgname.to_s, :lock_mismatch, e.message)

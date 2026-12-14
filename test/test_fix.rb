@@ -144,6 +144,40 @@ class TestFix < Minitest::Test
     end
   end
 
+  def test_fix_orphans_with_hash_orphans_from_verify_removes_files
+    orphan_file = @install_dir.join('orphan.md')
+    orphan_file.write('# Orphan content')
+    assert orphan_file.exist?, 'orphan file should exist before fix'
+
+    # Real Verify.check shape: per-platform orphans are Hashes carrying a
+    # Pathname under :path, and the top-level :orphans is an Integer count.
+    verify_result = Rulepack::Result.new(
+      status: :partial,
+      data: {
+        drift: 0, orphans: 1, ok: 0,
+        platforms: [{
+          platform_id: 'opencode',
+          orphans: [{
+            path: orphan_file, platform: 'opencode', source: :manual,
+            type: :orphan, status: :orphan
+          }]
+        }]
+      }
+    )
+    Rulepack::Verify.stub(:check, verify_result) do
+      result = run_fix(
+        target: 'opencode',
+        auto: true
+      )
+
+      assert result.success?, "expected success, got #{result.errors.inspect}"
+      assert_includes result.data[:orphans_removed], orphan_file.to_s
+      assert result.data[:orphans_removed].all? { |p| p.is_a?(String) },
+             'orphans_removed must contain path strings'
+      refute orphan_file.exist?, 'orphan file should be removed'
+    end
+  end
+
   def test_fix_orphans_without_auto_skips_removal
     orphan_file = @install_dir.join('orphan.md')
     orphan_file.write('# Orphan content')

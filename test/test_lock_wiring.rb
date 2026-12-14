@@ -112,6 +112,75 @@ class TestLockWiring < Minitest::Test
     assert_match(/No build index found/, result.messages.first)
   end
 
+  def test_lock_pins_checksums_source_for_file_based_package
+    pkg = memory_pkg.merge(source_sha256: nil, checksums: { source: 'filehash123' })
+    write_build_index(memory: pkg)
+    result = lock_run({ positional: ['memory'] })
+    assert_equal :success, result.status
+    assert_equal 'filehash123', @lockfile.entries['memory']['source_sha256']
+  end
+
+  def test_lock_pins_checksums_source_when_source_sha256_is_blank
+    pkg = memory_pkg.merge(source_sha256: '  ', checksums: { source: 'filehash123' })
+    write_build_index(memory: pkg)
+    result = lock_run({ positional: ['memory'] })
+    assert_equal :success, result.status
+    assert_equal 'filehash123', @lockfile.entries['memory']['source_sha256']
+  end
+
+  def test_lock_refuses_to_pin_package_without_any_source_hash
+    pkg = memory_pkg.merge(source_sha256: nil, checksums: { source: nil })
+    write_build_index(memory: pkg)
+    result = lock_run({ positional: ['memory'] })
+    assert_equal :failure, result.status
+    assert_match(/has no source hash in build index; cannot pin/, result.errors.first)
+    assert_empty @lockfile.entries
+    refute_path_exists @lock_path, 'a refused pin must not write the lockfile'
+  end
+
+  # ─── Lockfile#enforce! fail-closed sha check ─────────────────────────────────
+
+  def test_enforce_raises_on_source_hash_mismatch
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'lockedhash')
+    error = assert_raises(Rulepack::StateError) do
+      @lockfile.enforce!('memory', version: '1.0.0', source_sha256: 'otherhash')
+    end
+    assert_match(/Source hash mismatch/, error.message)
+  end
+
+  def test_enforce_raises_when_entry_lacks_sha_but_candidate_has_one
+    @lockfile.add('memory', version: '1.0.0')
+    error = assert_raises(Rulepack::StateError) do
+      @lockfile.enforce!('memory', version: '1.0.0', source_sha256: 'candidatehash')
+    end
+    assert_match(/locked without a source hash/, error.message)
+  end
+
+  def test_enforce_raises_when_candidate_lacks_sha_but_entry_has_one
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'lockedhash')
+    error = assert_raises(Rulepack::StateError) do
+      @lockfile.enforce!('memory', version: '1.0.0', source_sha256: nil)
+    end
+    assert_match(/Source hash mismatch/, error.message)
+  end
+
+  def test_enforce_passes_with_matching_source_hash
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'samehash')
+    assert @lockfile.enforce!('memory', version: '1.0.0', source_sha256: 'samehash')
+    assert @lockfile.locked?('memory', version: '1.0.0', source_sha256: 'samehash')
+  end
+
+  def test_enforce_passes_when_both_sides_lack_source_hash
+    @lockfile.add('memory', version: '1.0.0')
+    assert @lockfile.enforce!('memory', version: '1.0.0', source_sha256: nil)
+  end
+
+  def test_enforce_passes_with_padded_uppercase_source_hash
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'ABC123')
+    assert @lockfile.enforce!('memory', version: '1.0.0', source_sha256: '  abc123  ')
+    assert @lockfile.locked?('memory', version: '1.0.0', source_sha256: ' AbC123 ')
+  end
+
   # ─── install --locked ──────────────────────────────────────────────────────────
 
   def test_locked_install_skips_version_mismatch_as_partial
@@ -124,6 +193,32 @@ class TestLockWiring < Minitest::Test
     assert_equal 'memory', entry[:package]
     assert_equal :lock_mismatch, entry[:reason]
     assert_match(/Version mismatch/, entry[:message])
+    assert_empty result.data[:installed]
+  end
+
+  def test_locked_install_skips_pkgrel_mismatch_as_partial
+    write_build_index(memory: memory_pkg.merge(pkgrel: 2))
+    seed_artifact('memory', 'memory.md')
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'deadbeef', pkgrel: 1, epoch: 0)
+    result = install(specific_package: 'memory', locked_mode: true, lockfile: @lockfile)
+    assert_equal :partial, result.status
+    entry = result.data[:failed_packages].first
+    assert_equal 'memory', entry[:package]
+    assert_equal :lock_mismatch, entry[:reason]
+    assert_match(/Pkgrel mismatch/, entry[:message])
+    assert_empty result.data[:installed]
+  end
+
+  def test_locked_install_skips_epoch_mismatch_as_partial
+    write_build_index(memory: memory_pkg.merge(epoch: 1))
+    seed_artifact('memory', 'memory.md')
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'deadbeef', pkgrel: 1, epoch: 0)
+    result = install(specific_package: 'memory', locked_mode: true, lockfile: @lockfile)
+    assert_equal :partial, result.status
+    entry = result.data[:failed_packages].first
+    assert_equal 'memory', entry[:package]
+    assert_equal :lock_mismatch, entry[:reason]
+    assert_match(/Epoch mismatch/, entry[:message])
     assert_empty result.data[:installed]
   end
 
@@ -142,6 +237,36 @@ class TestLockWiring < Minitest::Test
     seed_artifact('memory', 'memory.md')
     @lockfile.add('memory', version: '1.0.0', source_sha256: 'cafebabe')
     result = install(specific_package: 'memory', locked_mode: true, lockfile: @lockfile)
+    assert_equal :partial, result.status
+    assert_match(/Source hash mismatch/, result.data[:failed_packages].first[:message])
+  end
+
+  def test_locked_install_uses_checksums_source_for_file_based_package
+    pkg = memory_pkg.merge(source_sha256: nil, checksums: { source: 'filehash123' })
+    write_build_index(memory: pkg)
+    seed_artifact('memory', 'memory.md')
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'filehash123')
+    result = install(specific_package: 'memory', dry_run: true, locked_mode: true, lockfile: @lockfile)
+    assert_equal :success, result.status
+    assert_empty result.data[:failed_packages]
+  end
+
+  def test_locked_install_uses_checksums_source_when_source_sha256_is_blank
+    pkg = memory_pkg.merge(source_sha256: '', checksums: { source: 'filehash123' })
+    write_build_index(memory: pkg)
+    seed_artifact('memory', 'memory.md')
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'filehash123')
+    result = install(specific_package: 'memory', dry_run: true, locked_mode: true, lockfile: @lockfile)
+    assert_equal :success, result.status
+    assert_empty result.data[:failed_packages]
+  end
+
+  def test_locked_install_rejects_file_based_package_on_checksums_mismatch
+    pkg = memory_pkg.merge(source_sha256: nil, checksums: { source: 'filehash123' })
+    write_build_index(memory: pkg)
+    seed_artifact('memory', 'memory.md')
+    @lockfile.add('memory', version: '1.0.0', source_sha256: 'differenthash')
+    result = install(specific_package: 'memory', dry_run: true, locked_mode: true, lockfile: @lockfile)
     assert_equal :partial, result.status
     assert_match(/Source hash mismatch/, result.data[:failed_packages].first[:message])
   end

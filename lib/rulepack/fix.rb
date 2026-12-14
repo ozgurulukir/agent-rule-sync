@@ -110,12 +110,18 @@ module Rulepack
       # Verify.check returns orphans as an integer count at the top level with
       # the per-platform array inside data[:platforms].  Stubbed results (tests)
       # may pass orphans as a direct array.  Handle both shapes.
-      orphans = if data[:orphans].is_a?(Array)
-                  data[:orphans]
-                else
-                  platform_data = (data[:platforms] || []).first || {}
-                  platform_data[:orphans] || []
-                end
+      raw_orphans = if data[:orphans].is_a?(Array)
+                      data[:orphans]
+                    else
+                      platform_data = (data[:platforms] || []).first || {}
+                      platform_data[:orphans] || []
+                    end
+      # Verify.check returns orphan Hashes ({path:, platform:, ...}); stubbed
+      # results may carry plain Strings/Pathnames. Normalize to path strings
+      # here so fix_orphans (FileUtils.rm_rf, logging, Result) only sees paths.
+      orphans = raw_orphans.map do |entry|
+        entry.is_a?(Hash) ? (entry[:path] || entry['path']).to_s : entry.to_s
+      end.reject(&:empty?)
 
       unless has_drift || orphans.any?
         Rulepack::Emitter.emit(:progress, message: '  ✓ No drift detected.')
