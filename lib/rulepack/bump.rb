@@ -430,19 +430,42 @@ module Rulepack
     # failure, whether that failure is a failure Result or a raised
     # exception. Returns the BuildAll Result either way; exceptions are
     # recovered around, then re-raised — never suppressed.
+    #
+    # Backup cleanup is best-effort everywhere: a failure to delete a backup
+    # must never trigger a rollback over a successful rebuild, mask a
+    # failure Result, or mask the original exception. A failed restore
+    # keeps its backup and surfaces the backup path in the guidance.
     def invoke_build
+      backup_path = nil
+      build_dir = nil
+      build_backup_path = nil
+      backup_complete = false
+      had_build_dir = false
+
       backup_path = Rulepack::BuildIndex.backup
       build_dir = Rulepack::Common.build_dir
-      build_backup_path = backup_build_dir(build_dir)
+      had_build_dir = build_dir&.exist? ? true : false
+      # Compute the backup path before copying so cleanup knows where a
+      # partial backup would live even if the copy fails midway.
+      build_backup_path = build_backup_path_for(build_dir) if had_build_dir
+      build_backup_path = backup_build_dir(build_dir, build_backup_path) if build_backup_path
+      backup_complete = true if build_backup_path
 
       result = Rulepack::BuildAll.run
 
       if result.failure?
-        restored_index = backup_path ? Rulepack::BuildIndex.restore(backup_path) : false
-        restored_dir = restore_build_dir(build_dir, build_backup_path)
-        FileUtils.rm_f(backup_path) if backup_path
-        FileUtils.rm_rf(build_backup_path) if build_backup_path
-        guidance = rebuild_restore_guidance(restored_index, restored_dir)
+        restored_index = backup_path ? restore_index_backup(backup_path) : false
+        restored_dir = backup_complete ? restore_build_dir(build_dir, build_backup_path) : false
+        # No prior build existed: discard the failed rebuild's partial
+        # build/ so it does not sit beside an absent index.
+        best_effort_rm_rf(build_dir) if !had_build_dir && build_dir
+        best_effort_rm_rf(backup_path) if backup_path && restored_index
+        best_effort_rm_rf(build_backup_path) if build_backup_path && restored_dir
+        guidance = rebuild_restore_guidance(
+          restored_index, restored_dir,
+          index_backup_path: backup_path,
+          build_backup_path: backup_complete ? build_backup_path : nil
+        )
         return Rulepack::Result.new(
           status: :failure,
           data: result.data,
@@ -452,50 +475,165 @@ module Rulepack
         )
       end
 
-      FileUtils.rm_rf(build_backup_path) if build_backup_path
-      Rulepack::BuildIndex.cleanup_backups
-      result
-    rescue StandardError
+      # Success: cleanup failures are logged, never raised — raising here
+      # would roll a good rebuild back over the rescue path below.
+      best_effort_rm_rf(build_backup_path) if build_backup_path
       begin
-        Rulepack::BuildIndex.restore(backup_path) if backup_path
-        restore_build_dir(build_dir, build_backup_path)
-      rescue StandardError => restore_error
-        # The original exception must win — a failed restore is reported,
-        # never allowed to mask it.
-        Rulepack::Common.log_warn "  ⚠ Could not fully restore build/ after failed rebuild: #{restore_error.message}"
-      ensure
-        FileUtils.rm_f(backup_path) if backup_path
-        FileUtils.rm_rf(build_backup_path) if build_backup_path
+        Rulepack::BuildIndex.cleanup_backups
+      rescue StandardError => e
+        log_warn_best_effort("Could not clean up build-index backups: #{e.message}")
       end
+      result
+    rescue Interrupt, SignalException
+      attempt_restore_after_failed_rebuild(backup_path, build_dir, build_backup_path, backup_complete, had_build_dir)
       raise
+    rescue StandardError
+      attempt_restore_after_failed_rebuild(backup_path, build_dir, build_backup_path, backup_complete, had_build_dir)
+      raise
+    end
+
+    # Attempts to restore the index and build_dir backups after a raised
+    # rebuild. Each restore is independent: one failing must not skip the
+    # other, and neither may mask the original exception. Backups are only
+    # deleted when their restore succeeded; a failed restore keeps its
+    # backup (the restore helpers log its path). When there was no prior
+    # build, the failed rebuild's partial build/ is discarded.
+    def attempt_restore_after_failed_rebuild(backup_path, build_dir, build_backup_path, backup_complete, had_build_dir)
+      if backup_path
+        restored_index = restore_index_backup(backup_path)
+        best_effort_rm_rf(backup_path) if restored_index
+      end
+
+      if backup_complete && build_backup_path
+        restored_dir = restore_build_dir(build_dir, build_backup_path)
+        best_effort_rm_rf(build_backup_path) if restored_dir
+      elsif !had_build_dir && build_dir
+        best_effort_rm_rf(build_dir)
+      elsif build_backup_path
+        # Backup copy failed before the rebuild started: the partial
+        # backup was already removed by backup_build_dir; sweep again so
+        # no partial survives. The original build_dir is untouched.
+        best_effort_rm_rf(build_backup_path)
+      end
+    rescue StandardError => e
+      # The original exception must win — a failed restore is reported,
+      # never allowed to mask it.
+      log_warn_best_effort("Could not fully restore build/ after failed rebuild: #{e.message}")
+    end
+
+    def restore_index_backup(backup_path)
+      Rulepack::BuildIndex.restore(backup_path)
+    rescue StandardError => e
+      log_warn_best_effort(
+        "Could not restore build/index.yaml from backup #{backup_path}: #{e.message}. " \
+        "Backup kept at #{backup_path} — restore it manually or run `rulepack build`."
+      )
+      false
+    end
+
+    # Best-effort deletion for backup cleanup: never raises. A failure is
+    # logged (itself best-effort) so a stuck backup is visible, not silent.
+    def best_effort_rm_rf(path)
+      return unless path
+
+      FileUtils.rm_rf(path)
+    rescue StandardError => e
+      log_warn_best_effort("Could not remove backup #{path}: #{e.message}")
+    end
+
+    def log_warn_best_effort(message)
+      Rulepack::Common.log_warn(message)
+    rescue StandardError
+      nil
+    end
+
+    def unique_backup_suffix
+      "#{Process.pid}.#{Rulepack::FileBackups.next_counter}"
+    end
+
+    def build_backup_path_for(build_dir)
+      build_dir.parent.join("#{build_dir.basename}.backup.#{unique_backup_suffix}")
     end
 
     # Copies the whole build_dir to a sibling backup dir (next to build/,
     # NOT inside it — Build.run wipes build/ at rebuild start, which would
     # destroy an inside backup before it could be restored; same reasoning
     # as BuildIndex.backup anchoring at the scoped root). Returns the backup
-    # Pathname, or nil when there is no build_dir to back up.
-    def backup_build_dir(build_dir)
+    # Pathname, or nil when there is no build_dir to back up. On copy
+    # failure the partial backup is removed best-effort before re-raising,
+    # so a failed backup never leaks a half-copy beside build/.
+    def backup_build_dir(build_dir, backup_path = nil)
       return nil unless build_dir&.exist?
 
-      backup_path = build_dir.parent.join("#{build_dir.basename}.backup.#{Process.pid}")
-      FileUtils.rm_rf(backup_path) if backup_path.exist?
-      FileUtils.cp_r(build_dir, backup_path)
+      backup_path ||= build_backup_path_for(build_dir)
+      begin
+        FileUtils.rm_rf(backup_path) if backup_path.exist?
+        FileUtils.cp_r(build_dir, backup_path)
+      rescue StandardError, Interrupt, SignalException
+        best_effort_rm_rf(backup_path)
+        raise
+      end
       backup_path
     end
 
-    # Replaces build_dir with its backup copy. Returns true when a backup
-    # existed and was restored, false when there was nothing to restore.
+    # Swap-style restore: copy the backup to a temp sibling first, then
+    # rename the current build_dir aside and the temp into place. A copy
+    # failure therefore leaves both the current build_dir and the backup
+    # intact — the old rm-then-copy could lose both when cp_r failed
+    # midway. Returns true when restored, false when there was nothing to
+    # restore or the restore failed (the backup is kept in that case and
+    # its path is logged for manual recovery).
     def restore_build_dir(build_dir, backup_path)
       return false unless build_dir && backup_path&.exist?
 
-      FileUtils.rm_rf(build_dir)
-      FileUtils.cp_r(backup_path, build_dir)
+      suffix = unique_backup_suffix
+      tmp_path = build_dir.parent.join("#{build_dir.basename}.restore-tmp.#{suffix}")
+      aside_path = build_dir.parent.join("#{build_dir.basename}.restore-old.#{suffix}")
+      moved_aside = false
+
+      begin
+        FileUtils.cp_r(backup_path, tmp_path)
+        if build_dir.exist?
+          File.rename(build_dir.to_s, aside_path.to_s)
+          moved_aside = true
+        end
+        File.rename(tmp_path.to_s, build_dir.to_s)
+      rescue StandardError => e
+        log_warn_best_effort(
+          "Could not restore build/ from backup #{backup_path}: #{e.message}. " \
+          "Backup kept at #{backup_path} — restore it manually or run `rulepack build`."
+        )
+        best_effort_rm_rf(tmp_path) if tmp_path.exist?
+        if moved_aside && aside_path.exist? && !build_dir.exist?
+          begin
+            File.rename(aside_path.to_s, build_dir.to_s)
+            moved_aside = false
+          rescue StandardError => rename_error
+            log_warn_best_effort(
+              "Could not move previous build/ back into place from #{aside_path}: #{rename_error.message}. " \
+              "Previous build kept at #{aside_path}; backup also kept at #{backup_path}."
+            )
+          end
+        end
+        return false
+      end
+
+      best_effort_rm_rf(aside_path) if moved_aside
       true
     end
 
-    def rebuild_restore_guidance(restored_index, restored_dir)
-      if restored_index && restored_dir
+    def rebuild_restore_guidance(restored_index, restored_dir, index_backup_path: nil, build_backup_path: nil)
+      index_failed = index_backup_path && !restored_index && Pathname.new(index_backup_path.to_s).exist?
+      dir_failed = build_backup_path && !restored_dir && Pathname.new(build_backup_path.to_s).exist?
+
+      if index_failed || dir_failed
+        parts = []
+        parts << 'build/index.yaml restored from backup' if restored_index
+        parts << "build/index.yaml backup kept at #{index_backup_path} (restore failed)" if index_failed
+        parts << 'build/ artifacts restored from backup' if restored_dir
+        parts << "build/ backup kept at #{build_backup_path} (restore failed)" if dir_failed
+        "#{parts.join('; ')} — copy the kept backup back manually or run `rulepack build` to regenerate them."
+      elsif restored_index && restored_dir
         'build/index.yaml and build/ artifacts restored from backup — run `rulepack build` to verify or regenerate them.'
       elsif restored_index
         'build/index.yaml restored from backup; no build/ artifacts backup existed — run `rulepack build` to recover.'

@@ -316,6 +316,172 @@ class TestBump < Minitest::Test
     end
   end
 
+  def test_invoke_build_success_cleanup_failure_does_not_roll_back
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+      index_path = build_dir.join('index.yaml')
+      index_path.parent.mkpath
+      index_path.write({ version: 3.0, packages: { 'pkg' => { source_sha256: 'old' } } }.to_yaml)
+      artifact = build_dir.join('opencode', 'pkg', 'out.md')
+      artifact.parent.mkpath
+      artifact.write('old artifact')
+
+      succeed_and_rewrite = lambda do
+        artifact.write('new artifact')
+        index_path.write({ version: 3.0, packages: { 'pkg' => { source_sha256: 'new' } } }.to_yaml)
+        Rulepack::Result.new(status: :success, data: { packages_built: 1 }, view: :build)
+      end
+
+      original_rm_rf = FileUtils.method(:rm_rf)
+      failing_rm_rf = lambda do |path, *args, **kwargs|
+        raise RuntimeError, 'rm exploded' if path.to_s.include?('build.backup.')
+
+        original_rm_rf.call(path, *args, **kwargs)
+      end
+
+      result = nil
+      Rulepack::Common.with_paths(Rulepack::Paths.new(root: dir, build_dir: build_dir)) do
+        FileUtils.stub(:rm_rf, failing_rm_rf) do
+          Rulepack::BuildAll.stub(:run, succeed_and_rewrite) { result = Rulepack::Bump.invoke_build }
+        end
+      end
+
+      assert result.success?, 'a cleanup failure must not turn a successful rebuild into a failure'
+      assert_equal 'new artifact', artifact.read,
+                   'cleanup failure must not roll the new build back to the old backup'
+      assert_includes index_path.read, 'new'
+      refute_empty Pathname.glob((dir / 'build.backup.*').to_s),
+                   'the undeletable backup stays behind (logged best-effort), it is not fatal'
+    end
+  end
+
+  def test_invoke_build_restore_cp_failure_keeps_backup_and_returns_failure_result
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+      index_path = build_dir.join('index.yaml')
+      index_path.parent.mkpath
+      index_path.write({ version: 3.0, packages: { 'pkg' => { source_sha256: 'keep' } } }.to_yaml)
+      artifact = build_dir.join('opencode', 'pkg', 'out.md')
+      artifact.parent.mkpath
+      artifact.write('old artifact')
+
+      wipe_and_fail = lambda do
+        FileUtils.rm_rf(build_dir)
+        build_dir.mkpath
+        build_dir.join('garbage.txt').write('garbage')
+        Rulepack::Result.new(status: :failure, errors: ['build exploded'])
+      end
+
+      original_cp_r = FileUtils.method(:cp_r)
+      failing_cp_r = lambda do |src, dst, *args, **kwargs|
+        if dst.to_s.include?('restore-tmp')
+          Pathname.new(dst.to_s).mkpath
+          Pathname.new(dst.to_s).join('partial.txt').write('partial')
+          raise RuntimeError, 'cp exploded'
+        end
+
+        original_cp_r.call(src, dst, *args, **kwargs)
+      end
+
+      result = nil
+      Rulepack::Common.with_paths(Rulepack::Paths.new(root: dir, build_dir: build_dir)) do
+        FileUtils.stub(:cp_r, failing_cp_r) do
+          Rulepack::BuildAll.stub(:run, wipe_and_fail) { result = Rulepack::Bump.invoke_build }
+        end
+      end
+
+      assert result.failure?, 'a failed restore must surface as a failure Result, not raise'
+      backups = Pathname.glob((dir / 'build.backup.*').to_s)
+      refute_empty backups, 'the backup must be kept when the restore copy fails'
+      assert_includes result.errors.join(' '), 'backup kept at'
+      assert_includes result.errors.join(' '), backups.first.to_s,
+                      'guidance must name the kept backup path for manual recovery'
+      assert_equal 'old artifact', backups.first.join('opencode', 'pkg', 'out.md').read
+      assert build_dir.exist?, 'the current build/ must not be lost when the restore copy fails midway'
+      assert_empty Pathname.glob((dir / 'build.restore-tmp.*').to_s),
+                   'the partial restore temp dir must be cleaned up'
+    end
+  end
+
+  def test_backup_build_dir_cp_failure_leaves_no_partial_backup
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+      build_dir.mkpath
+      build_dir.join('out.md').write('old')
+
+      failing_cp_r = lambda do |_src, dst, *_args, **_kwargs|
+        Pathname.new(dst.to_s).mkpath
+        Pathname.new(dst.to_s).join('partial.txt').write('partial')
+        raise RuntimeError, 'cp exploded'
+      end
+
+      FileUtils.stub(:cp_r, failing_cp_r) do
+        assert_raises(RuntimeError) { Rulepack::Bump.backup_build_dir(build_dir) }
+      end
+
+      assert_empty Pathname.glob((dir / 'build.backup.*').to_s),
+                   'a failed backup copy must not leak a partial backup dir'
+      assert_equal 'old', build_dir.join('out.md').read, 'the source build/ must be intact'
+
+      first = Rulepack::Bump.backup_build_dir(build_dir)
+      second = Rulepack::Bump.backup_build_dir(build_dir)
+      refute_equal first.to_s, second.to_s, 'backup names must be unique beyond the pid (thread-safe)'
+      FileUtils.rm_rf(first)
+      FileUtils.rm_rf(second)
+    end
+  end
+
+  def test_invoke_build_restores_and_re_raises_on_interrupt
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+      index_path = build_dir.join('index.yaml')
+      index_path.parent.mkpath
+      index_path.write({ version: 3.0, packages: { 'pkg' => { source_sha256: 'keep' } } }.to_yaml)
+      artifact = build_dir.join('opencode', 'pkg', 'out.md')
+      artifact.parent.mkpath
+      artifact.write('old artifact')
+
+      wipe_and_interrupt = lambda do
+        FileUtils.rm_rf(build_dir)
+        raise Interrupt
+      end
+
+      Rulepack::Common.with_paths(Rulepack::Paths.new(root: dir, build_dir: build_dir)) do
+        Rulepack::BuildAll.stub(:run, wipe_and_interrupt) do
+          assert_raises(Interrupt) { Rulepack::Bump.invoke_build }
+        end
+      end
+
+      assert_equal 'old artifact', artifact.read,
+                   'an Interrupt mid-rebuild must still restore the old build/ artifacts'
+      assert_includes index_path.read, 'keep'
+      assert_empty Pathname.glob((dir / 'build.backup.*').to_s),
+                   'the build_dir backup must be cleaned up after restoring it'
+    end
+  end
+
+  def test_invoke_build_without_prior_build_discards_partial_output_on_failure
+    with_tmpdir do |dir|
+      build_dir = dir.join('build')
+
+      partial_and_fail = lambda do
+        build_dir.mkpath
+        build_dir.join('garbage.txt').write('garbage')
+        build_dir.join('index.yaml').write('partial')
+        Rulepack::Result.new(status: :failure, errors: ['build exploded'])
+      end
+
+      result = Rulepack::Common.with_paths(Rulepack::Paths.new(root: dir, build_dir: build_dir)) do
+        Rulepack::BuildAll.stub(:run, partial_and_fail) { Rulepack::Bump.invoke_build }
+      end
+
+      assert result.failure?
+      refute build_dir.exist?,
+             'partial build/ output must be discarded when no prior build existed to restore'
+      assert_includes result.errors.join(' '), 'no build index backup existed'
+    end
+  end
+
   def test_apply_with_failed_rebuild_downgrades_status_to_failure
     info = { url: 'https://example.git', ref: 'main', path: '.', depth: 1,
              pkgver: '0.1.0', pkgver_func: nil,
