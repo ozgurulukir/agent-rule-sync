@@ -49,3 +49,9 @@ data/packages/*/local/
 
 # Local-only package namespace (personal/local-source packages)
 data/packages/local/
+
+# Local agent tooling state (never commit)
+.commandcode/
+.nova/
+.rubik/
+plan-refactor-2026-08-01.md
