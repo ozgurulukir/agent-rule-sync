@@ -7,6 +7,7 @@ require_relative 'helper'
 require_relative '../lib/rulepack/models/package'
 require_relative '../lib/rulepack/models/target'
 require_relative '../lib/rulepack/build_loader'
+require_relative '../lib/rulepack/audit'
 
 # ─── load_pkgbuild ─────────────────────────────────────────────────────────────
 
@@ -553,6 +554,87 @@ class TestValidatePkgbuild < Minitest::Test
     assert_match(/targets\[1\]: duplicate target for platform 'opencode' \(multiple targets per platform are not supported/, error.message)
   end
 
+  def pkg_with_target_dir(target_dir)
+    {
+      pkgname: 'mypkg', pkgver: '1.0.0', pkgrel: 1, epoch: 0, pkgdesc: 'test', arch: 'any', order: 0, pkg_type: 'rule',
+      source: [{ type: 'local', path: 'src/file.md' }],
+      targets: [{ platform: 'opencode', format: 'directory', output: 'file.md', transformer: 'copy',
+                  install: { type: 'copy', target_dir: target_dir } }]
+    }
+  end
+
+  def pkg_with_git_url(url)
+    {
+      pkgname: 'mypkg', pkgver: '1.0.0', pkgrel: 1, epoch: 0, pkgdesc: 'test', arch: 'any', order: 0, pkg_type: 'rule',
+      source: [{ type: 'git', url: url }],
+      targets: [{ platform: 'opencode', format: 'directory', output: 'file.md', transformer: 'copy' }]
+    }
+  end
+
+  def test_target_dir_tilde_rejected_without_raising
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_target_dir('~/x'), '/fake')
+    refute_equal true, result
+    assert_match(/targets\[0\]: Invalid target_dir/, result.to_s)
+  end
+
+  def test_target_dir_tilde_user_rejected_without_raising
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_target_dir('~user/x'), '/fake')
+    refute_equal true, result
+    assert_match(/targets\[0\]: Invalid target_dir/, result.to_s)
+  end
+
+  def test_target_dir_backslash_rejected_without_raising
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_target_dir('a\\b'), '/fake')
+    refute_equal true, result
+    assert_match(/targets\[0\]: Invalid target_dir/, result.to_s)
+  end
+
+  def test_empty_target_dir_rejected
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_target_dir(''), '/fake')
+    refute_equal true, result
+    assert_match(/targets\[0\]: Invalid target_dir.*must not be empty/, result.to_s)
+  end
+
+  def test_whitespace_target_dir_rejected
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_target_dir('   '), '/fake')
+    refute_equal true, result
+    assert_match(/targets\[0\]: Invalid target_dir.*must not be empty/, result.to_s)
+  end
+
+  def test_git_ext_transport_rejected
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_git_url('ext::sh -c id'), '/fake')
+    refute_equal true, result
+    assert_match(/forbidden transport/, result.to_s)
+  end
+
+  def test_git_ext_transport_uppercase_rejected
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_git_url('EXT::x'), '/fake')
+    refute_equal true, result
+    assert_match(/forbidden transport/, result.to_s)
+  end
+
+  def test_git_leading_dash_option_rejected
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_git_url('-oProxyCommand=evil'), '/fake')
+    refute_equal true, result
+    assert_match(/forbidden transport/, result.to_s)
+  end
+
+  def test_git_url_with_leading_space_ext_rejected
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_git_url(' ext::sh -c id'), '/fake')
+    refute_equal true, result
+    assert_match(/forbidden transport/, result.to_s)
+  end
+
+  def test_git_https_url_allowed
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_git_url('https://github.com/example/repo.git'), '/fake')
+    assert_equal true, result
+  end
+
+  def test_git_scp_url_allowed
+    result = Rulepack::Validation.validate_pkgbuild(pkg_with_git_url('git@github.com:example/repo.git'), '/fake')
+    assert_equal true, result
+  end
+
   def test_multiple_errors_reported
     pkg = { pkgname: '', pkgver: '', pkgrel: 0, epoch: -1, pkgdesc: '', arch: 'x86_64', order: -1, source: [], targets: [] }
     result = Rulepack::Validation.validate_pkgbuild(pkg, '/fake')
@@ -561,5 +643,48 @@ class TestValidatePkgbuild < Minitest::Test
     result_str = result.to_s
     assert_match(/Invalid pkgname/, result_str)
     assert_match(/Invalid pkgver/, result_str)
+  end
+end
+
+# ─── audit with a bad target_dir ───────────────────────────────────────────────
+
+class TestAuditBadTargetDir < Minitest::Test
+  def test_audit_reports_bad_target_dir_per_package_without_aborting
+    local_pkg_dir = Rulepack::Common::RULEPACK_ROOT.join('data', 'packages', 'local', 'test-bad-target-dir-pkg')
+    local_pkg_dir.mkpath
+    local_pkg_dir.join('PKGBUILD').write(<<~YAML)
+      ---
+      pkgname: test-bad-target-dir-pkg
+      pkgver: '0.0.1'
+      pkgrel: 1
+      epoch: 0
+      pkgdesc: Package with an unsafe target_dir
+      arch: any
+      pkg_type: rule
+      order: 0
+      source:
+        - type: local
+          path: file.md
+      targets:
+        - platform: opencode
+          format: directory
+          output: file.md
+          transformer: copy
+          install:
+            type: copy
+            target_dir: '~/evil'
+    YAML
+    local_pkg_dir.join('file.md').write("# test\n")
+
+    result = Rulepack::Audit.run({})
+
+    packages = result.data[:audit][:packages]
+    bad_pkg = packages.find { |p| p[:name] == 'test-bad-target-dir-pkg' }
+    refute_nil bad_pkg, 'audit should still report the bad package'
+    assert_equal false, bad_pkg[:valid]
+    assert_match(/Invalid target_dir/, bad_pkg[:errors].join('; '))
+    assert packages.size > 1, 'audit should continue past the bad package and report the others'
+  ensure
+    FileUtils.rm_rf(local_pkg_dir) if local_pkg_dir
   end
 end

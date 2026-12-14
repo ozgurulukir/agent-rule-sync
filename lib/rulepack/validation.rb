@@ -25,6 +25,10 @@ module Rulepack
 
     # Validate target_dir - no path traversal
     def validate_target_dir(target_dir, pkgname)
+      unless target_dir.is_a?(String) && !target_dir.strip.empty?
+        raise Rulepack::InvalidPkgbuild, "Invalid target_dir '#{target_dir}' in package '#{pkgname}': must not be empty"
+      end
+
       # '~' / '~user' expand to a home directory at install time
       # (Path.expand_user_path) and would escape the platform base even
       # though Pathname does not consider them absolute.
@@ -39,8 +43,11 @@ module Rulepack
     def validate_git_url(url, pkgname, errors, index)
       return unless url.is_a?(String) && !url.empty?
 
-      if url.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*::/) || url.start_with?('-')
-        errors << "source[#{index}] git url '#{url}' in package '#{pkgname}': forbidden transport or leading '-'"
+      stripped = url.strip
+      return if stripped.empty?
+
+      if stripped.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*::/) || stripped.start_with?('-')
+        errors << "source[#{index}] git url '#{stripped}' in package '#{pkgname}': forbidden transport or leading '-'"
       end
     end
 
@@ -179,7 +186,11 @@ module Rulepack
           if inst[:type] && !%w[symlink copy inject append json_merge yaml_merge structured_inject].include?(inst[:type])
             errors << "targets[#{i}]: invalid install.type '#{inst[:type]}'"
           end
-          validate_target_dir(inst[:target_dir], pkg.pkgname) if inst[:target_dir]
+          begin
+            validate_target_dir(inst[:target_dir], pkg.pkgname) if inst[:target_dir]
+          rescue StandardError => e
+            errors << "targets[#{i}]: #{e.message}"
+          end
         end
         next unless t.format == 'skill-bundle'
 
