@@ -27,7 +27,8 @@ module Rulepack
     end
 
     def log_level
-      ENV.fetch('RULEPACK_LOG_LEVEL', 'info').to_sym
+      level = ENV.fetch('RULEPACK_LOG_LEVEL', 'info').to_s.downcase.to_sym
+      %i[error warn info debug].include?(level) ? level : :info
     end
   end
 end

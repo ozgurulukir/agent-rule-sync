@@ -19,7 +19,16 @@ module Rulepack
     end
 
     def cache_dir(key)
-      RULEPACK_ROOT.join(Rulepack::Config.cache_dir_name, key.to_s)
+      key_str = key.to_s
+      # Cache keys are digests/commit-path hashes only. A key carrying a
+      # separator or '..' (e.g. a tampered build/index.yaml source_sha256
+      # reaching bump --apply's rm_rf) must never escape the cache root.
+      if key_str.empty? || key_str.include?('/') || key_str.include?('\\') ||
+         key_str.include?('..') || Pathname.new(key_str).absolute?
+        raise Rulepack::SecurityError, "Invalid cache key: #{key_str.inspect}"
+      end
+
+      Rulepack::Common.paths.root.join(Rulepack::Config.cache_dir_name, key_str)
     end
 
     # Calculates the total size of a directory in bytes
@@ -39,7 +48,7 @@ module Rulepack
 
     # Total size of the cache root directory in bytes.
     def cache_total_bytes
-      root = RULEPACK_ROOT.join(Rulepack::Config.cache_dir_name)
+      root = Rulepack::Common.paths.root.join(Rulepack::Config.cache_dir_name)
       return 0 unless root.exist?
 
       directory_size(root)
@@ -53,7 +62,7 @@ module Rulepack
       return if max_mb <= 0 # 0 = disabled
 
       limit_bytes = max_mb * 1024 * 1024
-      root = RULEPACK_ROOT.join(Rulepack::Config.cache_dir_name)
+      root = Rulepack::Common.paths.root.join(Rulepack::Config.cache_dir_name)
       return unless root.exist?
 
       total_bytes = cache_total_bytes
@@ -95,6 +104,10 @@ module Rulepack
       dir = cache_dir(key)
       dir.mkpath
       extracted = dir.join('extracted')
+      # Re-fetching under an existing key must not merge stale files into
+      # the new tree: clear the extracted dir first (cp_r into an existing
+      # dir nests instead of replacing).
+      FileUtils.rm_rf(extracted) if extracted.exist?
       case source_type
       when 'content'
         extracted.mkpath

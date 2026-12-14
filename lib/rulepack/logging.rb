@@ -54,7 +54,7 @@ module Rulepack
       line = "[#{timestamp}] #{msg}"
       level_order = { error: 0, warn: 1, info: 2, debug: 3 }
 
-      if level_order[level] <= level_order[log_level]
+      if level_order[level] && level_order[log_level] && level_order[level] <= level_order[log_level]
         Emitter.emit(:log, message: msg, level: level.to_s, time: timestamp)
       end
 

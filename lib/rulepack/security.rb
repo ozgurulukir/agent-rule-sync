@@ -15,14 +15,24 @@ module Rulepack
     def strip_symlinks_in_tree(root, log_prefix: nil)
       return unless Dir.exist?(root)
 
-      Dir.glob(File.join(root, '**', '*'), File::FNM_DOTMATCH).each do |entry|
-        next if entry == root
-
-        next unless File.symlink?(entry)
-
-        File.unlink(entry)
-        if log_prefix
-          Rulepack::Logging.log "    #{log_prefix} Removed untrusted symlink from tree: #{entry}"
+      # Walk manually and never descend into a symlinked directory:
+      # Dir.glob('**/*') semantics for symlinked dirs vary by Ruby version,
+      # and descending would unlink symlink entries *outside* the tree.
+      stack = [root.to_s]
+      until stack.empty?
+        dir = stack.pop
+        Dir.children(dir).each do |name|
+          entry = File.join(dir, name)
+          if File.symlink?(entry)
+            File.unlink(entry)
+            if log_prefix
+              Rulepack::Logging.log "    #{log_prefix} Removed untrusted symlink from tree: #{entry}"
+            end
+          elsif File.directory?(entry)
+            stack << entry
+          end
+        rescue Errno::ENOENT
+          next
         end
       end
     end

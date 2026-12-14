@@ -259,6 +259,23 @@ class TestEnforceCacheLimit < Minitest::Test
   end
 end
 
+class TestCacheScopedPaths < Minitest::Test
+  def test_cache_dir_and_source_follow_scoped_root
+    Dir.mktmpdir('rulepack-cache-scoped-') do |tmp|
+      root = Pathname.new(tmp)
+      paths = Rulepack::Paths.for_root(root)
+      Rulepack::Common.with_paths(paths) do
+        assert_equal root.join('cache', 'scoped-key'), Rulepack::Common.cache_dir('scoped-key')
+        Rulepack::Common.cache_source('scoped-key', 'scoped content', source_type: 'content')
+        assert_equal 'scoped content', (root.join('cache', 'scoped-key', 'extracted', 'source')).read
+        assert Rulepack::Common.source_cached?('scoped-key')
+        assert_operator Rulepack::Common.cache_total_bytes, :>, 0
+      end
+      refute ROOT.join('cache', 'scoped-key').exist?, 'scoped cache must not write to the real repo cache'
+    end
+  end
+end
+
 class TestCachedFetchUrlErrors < Minitest::Test
   def test_raises_on_sha256_mismatch
     skip 'NETWORK_E2E not set' unless ENV['NETWORK_E2E']

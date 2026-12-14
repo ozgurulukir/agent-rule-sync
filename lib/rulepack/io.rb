@@ -79,10 +79,21 @@ module Rulepack
 
       if path.exist?
         existing = path.read
-        if existing.include?(start_marker) && existing.include?(end_marker)
-          # Replace existing block
+        start_idx = existing.index(start_marker)
+        end_idx = existing.index(end_marker)
+        if start_idx && end_idx && start_idx < end_idx
+          # Replace existing block. Reversed markers (end before start)
+          # never match the pattern — treat them as absent and append.
           pattern = /#{Regexp.escape(start_marker)}.*?#{Regexp.escape(end_marker)}/m
-          updated = existing.sub(pattern, new_block)
+          # Replace the FIRST block in place and drop any duplicate blocks
+          # of the same package after it: verify_checksum hashes all blocks
+          # joined, so a stale duplicate would drift forever. (Removing
+          # duplicates after substitution would delete the new block too —
+          # it carries the same markers.)
+          first = existing.match(pattern)
+          prefix = existing[0...first.begin(0)]
+          suffix = existing[first.end(0)..].gsub(pattern, '')
+          updated = prefix + new_block + suffix
           atomic_write(path, updated)
           :updated
         else
@@ -114,18 +125,46 @@ module Rulepack
       end_marker = "<!-- rulepack:#{pkgname} end -->"
 
       content = path.read
-      unless content.include?(start_marker) && content.include?(end_marker)
-        return :not_found
+      start_idx = content.index(start_marker)
+      end_idx = content.index(end_marker)
+      # Reversed markers: the pattern below can never match, so claiming
+      # :removed while leaving the file untouched would lie to callers.
+      return :not_found unless start_idx && end_idx && start_idx < end_idx
+
+      # Excise each marked region by index splicing, tidying only the seam
+      # where the block was. Never reformat the rest of the user's file:
+      # no global blank-line collapse, no whole-file strip.
+      updated = content.dup
+      loop do
+        s = updated.index(start_marker)
+        break unless s
+
+        e = updated.index(end_marker, s)
+        break unless e
+
+        e_end = e + end_marker.length
+        e_end += 1 if updated[e_end] == "\n"
+        before = updated[0...s]
+        after = updated[e_end..] || ''
+        if before.empty?
+          updated = after.sub(/\A\n+/, '')
+        elsif after.empty?
+          updated = before.sub(/\n+\z/, "\n")
+        else
+          trailing = before[/\n*\z/].length
+          leading = after[/\A\n*/].length
+          keep = [trailing + leading, 2].min
+          updated = before.sub(/\n*\z/, "\n" * keep) + after.sub(/\A\n*/, '')
+        end
       end
+      return :not_found if updated == content
 
-      pattern = /#{Regexp.escape(start_marker)}.*?#{Regexp.escape(end_marker)}/m
-      updated = content.gsub(pattern, '').gsub(/\n{3,}/, "\n\n").strip
-
-      if updated.empty?
+      if updated.strip.empty?
         path.unlink
         :file_removed
       else
-        atomic_write(path, updated + "\n")
+        result = updated.end_with?("\n") ? updated : "#{updated}\n"
+        atomic_write(path, result)
         :removed
       end
     end
