@@ -47,14 +47,23 @@ module Rulepack
       packages.each do |pkgname|
         pkg = build_index[:packages][pkgname] || build_index[:packages][pkgname.to_sym]
         if pkg.nil?
-          missing << pkgname
+          missing << "Package '#{pkgname}' not found in build index."
           next
         end
         if remove_mode
           lockfile.remove(pkgname)
           changed << "🔓 Unpinned #{pkgname}"
         else
-          lockfile.add(pkgname, version: pkg[:pkgver], source_sha256: pkg[:source_sha256],
+          # File-based packages carry their content hash only in
+          # checksums[:source] (source_sha256 stays nil) — mirror
+          # Bump.cached_commit_for, and refuse to pin a hash-less entry.
+          source_sha256 = source_sha_for(pkg)
+          if source_sha256.nil? || source_sha256.to_s.empty?
+            missing << "Package '#{pkgname}' has no source hash in build index; cannot pin."
+            next
+          end
+
+          lockfile.add(pkgname, version: pkg[:pkgver], source_sha256: source_sha256,
                                pkgrel: pkg[:pkgrel], epoch: pkg[:epoch])
           changed << "📌 Pinned #{pkgname} #{pkg[:pkgver]}"
         end
@@ -65,19 +74,25 @@ module Rulepack
       lockfile.write! unless changed.empty? || lockfile.entries == entries_before
 
       changed.each { |line| Rulepack::Common.log line }
-      missing.each do |pkgname|
-        Rulepack::Common.log_error "Package '#{pkgname}' not found in build index."
-      end
+      missing.each { |message| Rulepack::Common.log_error message }
 
       Rulepack::Result.new(
         status: missing.empty? ? :success : :failure,
         view: :lock,
         data: { entries: lockfile.entries },
         messages: changed,
-        errors: missing.map { |pkgname| "Package '#{pkgname}' not found in build index." }
+        errors: missing
       )
     rescue StandardError => e
       Rulepack::Result.new(status: :failure, messages: ["❌ Error: #{e.message}"])
+    end
+
+    # Build-index entries are symbol-keyed after the YAML round-trip, but
+    # tolerate string keys (and mixed checksums keys) defensively.
+    def source_sha_for(pkg)
+      pkg[:source_sha256] || pkg['source_sha256'] ||
+        pkg.dig(:checksums, :source) || pkg.dig(:checksums, 'source') ||
+        pkg.dig('checksums', :source) || pkg.dig('checksums', 'source')
     end
 
     def status_report(lockfile)

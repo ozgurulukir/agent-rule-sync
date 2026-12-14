@@ -95,8 +95,9 @@ class TestLockfile < Minitest::Test
   def test_add_and_check_locked
     lock = Rulepack::Lockfile.new(@lock_path)
     lock.add('memory', version: '1.0.0', source_sha256: 'abc123')
-    assert lock.locked?('memory', version: '1.0.0')
-    refute lock.locked?('memory', version: '2.0.0')
+    assert lock.locked?('memory', version: '1.0.0', source_sha256: 'abc123')
+    refute lock.locked?('memory', version: '1.0.0')
+    refute lock.locked?('memory', version: '2.0.0', source_sha256: 'abc123')
     refute lock.locked?('shell')
   end
 
@@ -132,7 +133,7 @@ class TestLockfile < Minitest::Test
     lock.write!
 
     reloaded = Rulepack::Lockfile.new(@lock_path)
-    assert reloaded.locked?('memory', version: '1.0.0')
+    assert reloaded.locked?('memory', version: '1.0.0', source_sha256: 'abc123')
     assert reloaded.locked?('shell', version: '2.0.0')
     assert_equal 2, reloaded.entries.size
   end

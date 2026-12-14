@@ -47,7 +47,7 @@ module Rulepack
         # failed_packages entry (:partial) — previews included.
         if ctx.locked_mode
           begin
-            ctx.lockfile.enforce!(pkgname.to_s, version: pkgdata[:pkgver], source_sha256: pkgdata[:source_sha256])
+            ctx.lockfile.enforce!(pkgname.to_s, version: pkgdata[:pkgver], source_sha256: pkgdata[:source_sha256] || pkgdata.dig(:checksums, :source))
           rescue Rulepack::StateError => e
             Rulepack::Common.log_warn e.message
             record_failure(ctx, pkgname.to_s, :lock_mismatch, e.message)
