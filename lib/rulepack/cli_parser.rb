@@ -26,7 +26,9 @@ module Rulepack
         check_mode: false,
         targets_mode: false,
         rules_to: nil,
-        apply: false
+        apply: false,
+        yes: false,
+        quiet: false
       }
 
       positional = []
@@ -106,6 +108,12 @@ module Rulepack
           i += 1
         when '--remove'
           options[:remove] = true
+          i += 1
+        when '--yes', '--noconfirm'
+          options[:yes] = true
+          i += 1
+        when '--quiet', '-q'
+          options[:quiet] = true
           i += 1
         else
           positional << arg

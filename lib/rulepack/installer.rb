@@ -295,7 +295,9 @@ module Rulepack
       verbose_mode     = options[:verbose]
       needed_mode      = options[:needed]
       select_list      = options[:select]
-      collision_strategy = options[:on_collision] || 'interactive'
+      # --yes resolves collisions as overwrite when no explicit strategy
+      # was given (the scoped UI's auto_yes covers the interactive prompt).
+      collision_strategy = options[:on_collision] || (options[:yes] ? 'overwrite' : 'interactive')
       rules_to         = options[:rules_to]
       targets_mode     = options[:targets_mode]
       locked_mode      = options.fetch(:locked, false)

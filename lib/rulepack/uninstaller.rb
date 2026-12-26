@@ -75,7 +75,7 @@ module Rulepack
       pkg_msg = target_package ? " '#{target_package}' from" : ""
       # Prompt only in interactive contexts; non-interactive runs (pipes, CI,
       # UI::Null) proceed, matching the pre-UI behavior of this command.
-      if !dry_run && !options[:force] && Rulepack::Common.ui.interactive? &&
+      if !dry_run && !options[:force] && !options[:yes] && Rulepack::Common.ui.interactive? &&
          !Rulepack::Common.ui.confirm("Are you sure you want to uninstall#{pkg_msg} #{targets_to_uninstall.join(', ')}?")
         return Rulepack::Result.new(
           status: :success,

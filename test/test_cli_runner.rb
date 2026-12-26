@@ -161,6 +161,45 @@ class TestCliRunner < Minitest::Test
     assert events.any? { |e| e['event'] == 'result' }
   end
 
+  # ─── Parser errors honor --format ─────────────────────────────────────────────
+
+  def test_parser_error_renders_json_envelope_when_format_requested
+    code, out, err = run_cli('install', '--on-collision', 'bogus', '-t', 'opencode', '--format', 'json')
+    assert_equal 1, code
+    data = JSON.parse(out)
+    assert_equal 'failure', data['status']
+    assert_match(/Invalid collision strategy/, data['errors'].first)
+    assert_empty err
+  end
+
+  def test_parser_error_renders_text_to_stderr_by_default
+    code, out, err = run_cli('install', '--on-collision', 'bogus', '-t', 'opencode')
+    assert_equal 1, code
+    assert_empty out
+    assert_match(/Invalid collision strategy/, err)
+  end
+
+  def test_help_with_json_format_emits_only_the_envelope
+    code, out, = run_cli('help', '--format', 'json')
+    assert_equal 0, code
+    assert_equal 'success', JSON.parse(out)['status']
+    refute_includes out, 'Usage: rulepack'
+  end
+
+  def test_quiet_status_is_silent_on_success
+    write_sandbox_indexes
+    code, out, err = run_cli('status', '--quiet')
+    assert_equal 0, code
+    assert_empty out
+    assert_empty err
+  end
+
+  def test_build_rejects_dry_run
+    code, out, err = run_cli('build', '--dry-run')
+    assert_equal 1, code
+    assert_match(/does not support --dry-run/, err)
+  end
+
   # ─── status ───────────────────────────────────────────────────────────────────
 
   def test_status_without_index_prints_hint_and_exits_zero

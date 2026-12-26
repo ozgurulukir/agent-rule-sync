@@ -10,6 +10,19 @@ require_relative 'helper'
 require 'stringio'
 
 class TestUI < Minitest::Test
+  def setup
+    @original_ci = ENV['CI']
+    ENV.delete('CI')
+  end
+
+  def teardown
+    if @original_ci.nil?
+      ENV.delete('CI')
+    else
+      ENV['CI'] = @original_ci
+    end
+  end
+
   # The ask prompt renders a yellow "?" with ANSI escapes; captured verbatim
   # here so assertions compare exact output rather than fragile substrings.
   PROMPT = "\n  \e[33m?\e[0m Target platform(s)? ".freeze
@@ -45,6 +58,33 @@ class TestUI < Minitest::Test
 
     assert_nil ui.ask('Target platform(s)?')
     assert_equal PROMPT + "\n", out.string
+  end
+
+  def test_confirm_and_collision_auto_answer_with_auto_yes
+    ui = Rulepack::UI.new(stdin: StringIO.new(''), stdout: StringIO.new, auto_yes: true)
+
+    assert ui.confirm('Proceed?')
+    assert_equal 'overwrite', ui.collision_prompt('/tmp/whatever')
+  end
+
+  def test_ci_env_disables_interactivity_even_on_a_tty
+    ENV['CI'] = 'true'
+    out = StringIO.new
+    ui = interactive_ui(StringIO.new("opencode\n"), out)
+
+    refute ui.interactive?
+    assert ui.headless?
+    assert_nil ui.ask('Target platform(s)?')
+    refute ui.confirm('Proceed?')
+    assert_equal 'stop', ui.collision_prompt('/tmp/whatever')
+    assert_empty out.string
+  end
+
+  def test_auto_yes_still_confirms_under_ci
+    ENV['CI'] = 'true'
+    ui = Rulepack::UI.new(stdin: StringIO.new(''), stdout: StringIO.new, auto_yes: true)
+
+    assert ui.confirm('Proceed?')
   end
 
   def test_ui_null_declines_ask_even_with_buffered_input

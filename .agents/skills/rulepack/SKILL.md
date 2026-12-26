@@ -102,6 +102,6 @@ Rules of thumb:
 
 ## Notes
 
-- Non-interactive contexts (pipes, CI) automatically decline prompts — pass `--auto` (fix) or `--force` (uninstall) where needed.
-- `--format` values: `text` (default), `json`, `yaml`, `jsonl`.
+- Non-interactive contexts (pipes, CI) automatically decline prompts — pass `--yes` (all commands) or `--auto` (fix) / `--force` (uninstall) where needed.
+- `--format` values: `text` (default), `json`, `yaml`, `jsonl`. Parser errors honor `--format` too; `--quiet` silences successful text output.
 - Deep detail lives in the repo docs: `docs/agents/USAGE.md` (flags/exit codes), `REFERENCE.md` (full PKGBUILD grammar), `PLATFORMS.md` (platform paths).

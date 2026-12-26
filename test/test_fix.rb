@@ -198,6 +198,23 @@ class TestFix < Minitest::Test
     end
   end
 
+  def test_fix_orphans_with_yes_removes_orphans
+    orphan_file = @install_dir.join('orphan.md')
+    orphan_file.write('# Orphan content')
+
+    verify_result = Rulepack::Result.new(status: :partial, data: { drift: 0, orphans: [orphan_file.to_s], ok: 0 })
+    Rulepack::Verify.stub(:check, verify_result) do
+      result = run_fix(
+        target: 'opencode',
+        yes: true
+      )
+
+      assert result.success?
+      assert_includes result.data[:orphans_removed], orphan_file.to_s
+      refute orphan_file.exist?, 'orphan file should be removed with --yes'
+    end
+  end
+
   # ─── Drift Detection and Repair ───────────────────────────────────────────────
 
   def test_fix_drift_with_dry_run_does_not_modify_index

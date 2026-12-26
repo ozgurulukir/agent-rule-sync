@@ -21,7 +21,8 @@ module Rulepack
     # Logging echo); jsonl streams every event — including :log — as one JSON
     # object per line plus a final :result line; json/yaml render the Result
     # envelope only (NullRenderer: no event output on stdout). stderr
-    # diagnostics fire at the source in every format.
+    # diagnostics fire at the source in every format. Parser failures
+    # render through the same envelope (format pre-scanned before parse).
     class Runner
       def self.run(argv)
         new.run(argv)
@@ -37,32 +38,45 @@ module Rulepack
         command = PACMAN_ALIASES.fetch(command, command)
         argv.reject! { |a| PACMAN_ALIASES.key?(a) }
 
-        options = Rulepack::CliParser.parse(argv)
-        @format = options[:format] || :text
-        # Hold the reference: renderers exist by their subscription side
-        # effect. Without the ensure-unsubscribe, two Runner.run invocations
-        # in one process (tests, embedding) stack duplicate renderers.
-        # Dispatch AND render both stay inside the subscription window — for
-        # :jsonl the final :result line is an event emitted by render.
-        renderer = wire_renderer
+        # Pre-scan the format so parser failures (which raise before the
+        # options hash exists) still render in the requested format.
+        @format = detect_format(argv)
+        @quiet = false
+        renderer = nil
 
         begin
-          result = if command == 'help'
-                     print_help
-                     Rulepack::Result.new(status: :success)
-                   elsif (row = COMMANDS[command])
-                     execute_row(command, row, argv, options)
-                   else
-                     unknown_result(command)
-                   end
+          options = Rulepack::CliParser.parse(argv)
+          @format = options[:format] || @format
+          @quiet = options[:quiet] || false
+          Rulepack::Logging.quiet = @quiet
+          # Hold the reference: renderers exist by their subscription side
+          # effect. Without the ensure-unsubscribe, two Runner.run invocations
+          # in one process (tests, embedding) stack duplicate renderers.
+          # Dispatch AND render both stay inside the subscription window — for
+          # :jsonl the final :result line is an event emitted by render.
+          renderer = wire_renderer
 
-          render(result)
+          Rulepack::Common.with_ui(Rulepack::UI.new(auto_yes: options[:yes])) do
+            result = if command == 'help'
+                       # Machine formats get the envelope only — printing the
+                       # text help first would corrupt the stream.
+                       print_help if @format == :text
+                       Rulepack::Result.new(status: :success)
+                     elsif (row = COMMANDS[command])
+                       execute_row(command, row, argv, options)
+                     else
+                       unknown_result(command)
+                     end
+
+            render(result)
+          end
+        rescue Rulepack::Error => e
+          renderer ||= wire_renderer
+          render(Rulepack::Result.new(status: :failure, errors: [e.message]))
         ensure
           renderer.unsubscribe! if renderer.respond_to?(:unsubscribe!)
+          Rulepack::Logging.quiet = false
         end
-      rescue Rulepack::Error => e
-        warn "Error: #{e.message}"
-        1
       end
 
       private
@@ -103,6 +117,15 @@ module Rulepack
 
       # ─── Rendering & exit code ──────────────────────────────────────────────
 
+      # Best-effort format detection before parsing, for error rendering.
+      def detect_format(argv)
+        idx = argv.index('--format')
+        return :text unless idx
+
+        val = argv[idx + 1]&.downcase
+        %w[text json yaml jsonl].include?(val) ? val.to_sym : :text
+      end
+
       def wire_renderer
         case @format
         when :jsonl
@@ -110,7 +133,9 @@ module Rulepack
         when :json, :yaml
           Rulepack::Reporter::NullRenderer.new
         else
-          Rulepack::Reporter::ConsoleRenderer.new
+          # --quiet (text only): narration events stay off stdout; the
+          # Result render below still reports failures.
+          @quiet ? Rulepack::Reporter::NullRenderer.new : Rulepack::Reporter::ConsoleRenderer.new
         end
       end
 
@@ -118,6 +143,9 @@ module Rulepack
         if @format == :jsonl
           # Stream narration already went out as events; the payload is one line.
           Rulepack::Emitter.emit(:result, payload: Rulepack::Reporter::JsonRenderer.sanitize(result.to_h))
+        elsif @quiet && @format == :text && result.success?
+          # --quiet: silent on success. Machine formats keep their envelope
+          # (explicitly requested); failures still render below.
         elsif result.failure?
           render_failure(result)
         else

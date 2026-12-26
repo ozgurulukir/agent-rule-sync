@@ -20,6 +20,8 @@ module Rulepack
         Global Flags:
           --timing                     Show operation timing
           --verbose, -v                Show debug output
+          --quiet, -q                  Silent on success (errors still shown)
+          --yes, --noconfirm           Auto-confirm prompts (headless automation)
           --format text|json|yaml|jsonl  Output format (jsonl = event stream)
 
         Install / Uninstall Flags:
